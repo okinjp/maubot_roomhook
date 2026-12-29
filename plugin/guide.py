@@ -125,12 +125,10 @@ def render_guide_markdown(
 
 ### Open WebUI
 
-- Open WebUI Admin Event Webhook URL: `POST {base}/<token>`
-- 汎用URLとしてイベントエンベロープJSONを受信します
-- `schema` / `id` / `event` / `resource` / `operation` / `created_at` などをカード表示します
-- `actor` / `subject` / `data` はマスクせずそのまま表示します
-- `id` による多重通知防止（既定TTL 3600秒）に対応しています
-- フォームサインアップは `user.created` と `auth.signed_up` の2イベントを発火するため、必要ならOpen WebUI側で購読イベントを絞ってください
+- Event Webhook URL: `POST {base}/<token>`
+- イベントエンベロープをカード表示（`actor` / `subject` / `data` はマスクなし）
+- 同一 `id` の重複通知を抑制（既定3600秒）
+- フォーム登録は `user.created` と `auth.signed_up` の2件を送信
 
 ### 汎用
 
