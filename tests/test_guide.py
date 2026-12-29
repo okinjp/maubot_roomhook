@@ -59,6 +59,7 @@ def test_guide_markdown_contains_sections_endpoints_and_examples():
     assert "https://hooks.example/<token>" in md
     assert "`fmt`: `markdown` | `html` | `plaintext`" in md
     assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira` | `openwebui`" in md
+    assert "## 対象ボット" not in md
     assert "GitHub標準WebhookはAuthorizationヘッダーを設定できない" in md
     assert '"content": "Deploy finished"' in md
     app_section = md.split("## アプリ別設定", 1)[1].split("## コマンド一覧", 1)[0]

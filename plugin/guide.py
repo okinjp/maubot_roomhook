@@ -70,7 +70,6 @@ def render_guide_markdown(
 ) -> str:
     base = (base_url or "").rstrip("/")
     bot_label = _bot_label(bot_id)
-    bot_plain = _bot_label(bot_id, with_markup=False)
     operator = _operator_link(operator_url)
     operator_block = f"\n\n---\n\n{operator}" if operator else ""
     return f"""# {GUIDE_TITLE}
@@ -154,10 +153,6 @@ def render_guide_markdown(
 - `github` — GitHub Webhook として処理
 - `jira` — Jira Cloud Webhook として処理
 - `openwebui` — Open WebUI Event Webhook エンベロープとして処理
-
-## 対象ボット
-
-- {bot_plain}
 
 ## セキュリティと注意
 
