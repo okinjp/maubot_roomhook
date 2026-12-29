@@ -125,10 +125,7 @@ def render_guide_markdown(
 
 ### Open WebUI
 
-- Event Webhook URL: `POST {base}/<token>`
-- イベントエンベロープをカード表示（`actor` / `subject` / `data` はマスクなし）
-- 同一 `id` の重複通知を抑制（既定3600秒）
-- フォーム登録は `user.created` と `auth.signed_up` の2件を送信
+- Open WebUI Event Webhook URL: `POST {base}/<token>`
 
 ### 汎用
 
