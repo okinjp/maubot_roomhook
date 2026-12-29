@@ -1038,4 +1038,9 @@ async def test_webhook_help_is_concise_quick_guide():
     assert "Discord / Slack / GitHub / Jira / 汎用" in md
     assert "https://hooks.example/send" in md
     assert "https://hooks.example/<token>" in md
-    assert "!webhook set" in md
+    assert "https://hooks.example/" in md
+    assert "!webhook set <name> <key> <value>" in md
+    assert "  - `fmt`: `markdown` | `html` | `plaintext`" in md
+    assert "  - `type`: `m.text` | `m.notice`" in md
+    assert "  - `raw`: `on` | `off`" in md
+    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`" in md

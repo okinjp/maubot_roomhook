@@ -30,6 +30,7 @@ from .payloads import (
 from .discord_adapter import adapt_discord
 from .slack_adapter import adapt_slack
 from .jira_adapter import adapt_jira
+from .guide import SETTING_VALUES, render_guide_markdown, render_help_markdown
 
 # ---------------- utils ----------------
 
@@ -1503,7 +1504,7 @@ class RoomWebhooksPlugin(Plugin):
             markdown=True,
         )
 
-    _WEBHOOK_PARSERS = ("auto", "generic", "discord", "slack", "github", "jira")
+    _WEBHOOK_PARSERS = tuple(SETTING_VALUES["parser"])
 
     def _endpoint_urls(self, token: str) -> Tuple[str, str]:
         return f"{self.webapp_url}send", f"{self.webapp_url}{token}"
@@ -1574,24 +1575,55 @@ class RoomWebhooksPlugin(Plugin):
     async def webhook_help(self, evt: MessageEvent) -> None:
         if not await self._require_local_cmd(evt):
             return
-        base = str(self.webapp_url).rstrip("/")
-        text = (
-            "**Per-room webhooks — クイックガイド**\n\n"
-            "1. `!webhook add <name> [parser]` — URLとトークンを表示（一度だけ）\n"
-            "2. `!webhook save <name>` — トークン投稿を削除\n"
-            "3. 外部サービスに表示されたURLを設定\n"
-            "4. `!webhook show <name>` — URL確認（トークンなし）\n"
-            "5. `!webhook rotate <name>` — トークン再発行 / `revoke` 停止 / `delete` 削除\n\n"
-            "**対応形式**\n"
-            "- Discord / Slack / GitHub / Jira / 汎用（`parser` で指定、既定は自動判定）\n"
-            f"- Path URL: `{base}/<token>`\n"
-            f"- Bearer: `POST {base}/send` + `Authorization: Bearer <token>`\n\n"
-            "**管理**\n"
-            "- `!webhook list` / `move` / `perms`\n"
-            "- `!webhook set <name> <fmt|type|raw|parser> <value>`\n"
-            "- `!webhook tpl` / `!webhook profile ...`\n"
+        base = str(self.webapp_url or "").rstrip("/")
+        await self._notice(evt.room_id, render_help_markdown(base), markdown=True)
+
+    # ---- web guide ----
+
+    @web.get("/")
+    @web.get("/guide")
+    async def handle_guide(self, req: Request) -> Response:
+        base = str(self.webapp_url or "").rstrip("/")
+        inner = markdown_to_html(render_guide_markdown(base))
+        page = (
+            "<!doctype html>\n"
+            "<html lang=\"ja\">\n"
+            "<head>\n"
+            "<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+            "<title>Webhook 使い方</title>\n"
+            "<style>\n"
+            ":root { color-scheme: light dark; }\n"
+            "body { font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; "
+            "line-height: 1.7; margin: 0; padding: 0 1rem; }\n"
+            "main { max-width: 900px; margin: 2rem auto 4rem; }\n"
+            "h1 { font-size: 1.8rem; border-bottom: 1px solid #8884; padding-bottom: .4rem; }\n"
+            "h2 { margin-top: 2rem; border-bottom: 1px solid #8884; padding-bottom: .2rem; }\n"
+            "code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; "
+            "background: #8881; padding: .1em .3em; border-radius: 4px; }\n"
+            "pre { background: #8881; padding: 1rem; overflow-x: auto; border-radius: 6px; }\n"
+            "pre code { background: none; padding: 0; }\n"
+            "blockquote { border-left: 4px solid #3498db; margin: 1rem 0; padding: .2rem 1rem; background: #8881; }\n"
+            "a { color: #2980b9; }\n"
+            "li { margin: .2rem 0; }\n"
+            "ul ul { margin-top: .2rem; }\n"
+            "</style>\n"
+            "</head>\n"
+            "<body><main>\n"
+            f"{inner}\n"
+            "</main></body>\n"
+            "</html>\n"
         )
-        await self._notice(evt.room_id, text, markdown=True)
+        return Response(status=200, text=page, content_type="text/html")
+
+    @web.get("/guide.md")
+    async def handle_guide_md(self, req: Request) -> Response:
+        base = str(self.webapp_url or "").rstrip("/")
+        return Response(
+            status=200,
+            text=render_guide_markdown(base),
+            content_type="text/markdown",
+        )
 
     # ---- list ----
     @webhook.subcommand(name="list", help="List hooks in this room or a target room")
@@ -1989,7 +2021,7 @@ class RoomWebhooksPlugin(Plugin):
             )
         elif key == "parser":
             v = value.strip().lower()
-            if v not in ("auto", "generic", "discord", "slack", "github", "jira"):
+            if v not in SETTING_VALUES["parser"]:
                 await self._reply(evt, "Invalid parser: use `auto|generic|discord|slack|github|jira`"); return
             await self.database.execute(
                 "UPDATE room_hooks SET parser=$1 WHERE room_id=$2 AND name=$3", v, rid_s, name

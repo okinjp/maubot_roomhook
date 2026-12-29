@@ -12,8 +12,18 @@ There are already maubot webhook plugins, but I could mainly find versions that 
 5. 確認は `!webhook show <名前>`、再発行は `!webhook rotate <名前>`、停止は `!webhook revoke <名前>`、削除は `!webhook delete <名前>`
 6. コマンド一覧は `!webhook help`
 
+Webガイド: `https://<host>/webhook/roomhook/`  
+Markdown版: `https://<host>/webhook/roomhook/guide.md`
+
 対応形式: Discord / Slack / GitHub / Jira / 汎用。
 `parser` は `auto|discord|slack|github|jira|generic` を指定できます（省略時は `auto`）。
+
+`!webhook set <name> <key> <value>` の設定値:
+
+- `fmt`: `markdown` | `html` | `plaintext`
+- `type`: `m.text` | `m.notice`
+- `raw`: `on` | `off`（`true`/`false`/`1`/`0` も可）
+- `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`
 
 - Path URL: `https://<host>/webhook/roomhook/<token>`
 - Bearer: `POST https://<host>/webhook/roomhook/send` + `Authorization: Bearer <token>`

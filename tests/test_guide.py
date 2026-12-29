@@ -1,0 +1,109 @@
+"""Tests for the shared help guide and public web guide endpoints."""
+
+import asyncio
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from plugin.bot import markdown_to_html
+from plugin.guide import SETTING_VALUES, render_guide_markdown, render_help_markdown
+from tests.helpers import make_plugin
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_help_markdown_has_nested_setting_values_and_web_link():
+    md = render_help_markdown("https://hooks.example/")
+    assert "Per-room webhooks — クイックガイド" in md
+    assert "- `!webhook set <name> <key> <value>` — フック設定変更" in md
+    assert "  - `fmt`: `markdown` | `html` | `plaintext`" in md
+    assert "  - `type`: `m.text` | `m.notice`" in md
+    assert "  - `raw`: `on` | `off` (`true`/`false`/`1`/`0` も可)" in md
+    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`" in md
+    assert "https://hooks.example/send" in md
+    assert "https://hooks.example/<token>" in md
+    assert "https://hooks.example/" in md
+    assert "https://hooks.example/guide.md" in md
+
+    html = markdown_to_html(md)
+    assert "<li><code>fmt</code>" in html
+    assert "<li><code>parser</code>" in html
+    assert html.count("<ul>") >= 2
+
+
+def test_guide_markdown_contains_sections_endpoints_and_examples():
+    md = render_guide_markdown("https://hooks.example/")
+    for heading in (
+        "# Webhook 使い方",
+        "## クイックスタート",
+        "## エンドポイント",
+        "## アプリ別設定",
+        "### Discord",
+        "### Slack",
+        "### GitHub",
+        "### Jira Cloud",
+        "### 汎用",
+        "## コマンド一覧",
+        "## parser の種類",
+        "## リクエスト例",
+        "## セキュリティと注意",
+    ):
+        assert heading in md
+    assert "https://hooks.example/send" in md
+    assert "https://hooks.example/<token>" in md
+    assert "`fmt`: `markdown` | `html` | `plaintext`" in md
+    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`" in md
+    assert "GitHub標準WebhookはAuthorizationヘッダーを設定できない" in md
+    assert '"content": "Deploy finished"' in md
+    for values in SETTING_VALUES.values():
+        for value in values:
+            assert value in md
+
+
+def test_web_guide_routes_html_and_markdown():
+    p = make_plugin()
+    p.webapp_url = "https://hooks.example/"
+
+    async def main():
+        app = web.Application()
+        for key in dir(type(p)):
+            handler = getattr(type(p), key)
+            for method, path, kwargs in getattr(handler, "__mb_web_handler__", []):
+                app.router.add_route(method, path, getattr(p, key), **kwargs)
+        async with TestClient(TestServer(app)) as client:
+            root = await client.get("/")
+            guide = await client.get("/guide")
+            guide_md = await client.get("/guide.md")
+            root_text = await root.text()
+            guide_text = await guide.text()
+            md_text = await guide_md.text()
+            return (
+                root.status,
+                root.content_type,
+                root_text,
+                guide.status,
+                guide_text,
+                guide_md.status,
+                guide_md.content_type,
+                md_text,
+            )
+
+    root_status, root_ct, root_text, guide_status, guide_text, md_status, md_ct, md_text = run(main())
+    assert root_status == 200
+    assert root_ct == "text/html"
+    assert guide_status == 200
+    assert guide_text == root_text
+    assert "<!doctype html>" in root_text
+    assert '<meta name="viewport"' in root_text
+    assert "<h1>Webhook 使い方</h1>" in root_text
+    assert 'href="https://hooks.example/send"' not in root_text  # code, not auto-linked URL
+    assert "https://hooks.example/send" in root_text
+    assert "<pre><code" in root_text
+    assert "<li><code>fmt</code>" in root_text
+    assert "AbC123" not in root_text
+
+    assert md_status == 200
+    assert md_ct.startswith("text/markdown")
+    assert md_text == render_guide_markdown("https://hooks.example/")
