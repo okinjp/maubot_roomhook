@@ -141,6 +141,22 @@ async def test_v1_postgres_sql_uses_boolean_defaults_and_avatar_table():
     assert "CREATE TABLE IF NOT EXISTS avatar_cache" in queries[-1]
 
 
+async def test_v3_and_v5_postgres_use_boolean_columns():
+    queries = []
+
+    class FakeConn:
+        async def execute(self, query):
+            queries.append(query)
+
+    conn = FakeConn()
+    await upgrade_v3(conn, Scheme.POSTGRES)
+    await upgrade_v5(conn, Scheme.POSTGRES)
+    joined = "\n".join(queries)
+    assert "raw BOOLEAN DEFAULT FALSE" in joined
+    assert "profile_prefix_fallback BOOLEAN DEFAULT TRUE" in joined
+    assert "IF NOT EXISTS" in joined
+
+
 async def test_upgrade_table_registration_and_plugin_hooks():
     # v1..v8 are registered in order in the shared upgrade table.
     assert upgrade_table.upgrades is not None

@@ -41,6 +41,23 @@ def test_row_to_dict_normalizes_record_and_preserves_dict():
     assert row_to_dict(None) == {}
 
 
+def test_row_to_dict_falls_back_to_dict_constructor():
+    class WeirdRow:
+        def __init__(self):
+            self.calls = 0
+
+        def keys(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("keys() failed")
+            return ["a"]
+
+        def __getitem__(self, key):
+            return 42
+
+    assert row_to_dict(WeirdRow()) == {"a": 42}
+
+
 # ---- extract_message ----
 
 def test_extract_message_priority_order():
