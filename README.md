@@ -77,19 +77,29 @@ generic message fields:
   message (title, description, fields, author, footer, timestamp, image,
   thumbnail and video links). Each embed is rendered as a blockquote card; its
   `color` is applied to a title swatch and the first word of the title.
-- `components` are rendered statically: link buttons become links, while
-  non-link buttons and select menus are shown as text. Interaction callbacks are
-  not supported.
+  Consecutive inline fields share a line, and author/footer icons are fetched
+  through the same media cache as card images.
+- `components` are rendered statically, including Components V2 (`container`,
+  `section`, `text display`, `thumbnail`, `media gallery`, `file`, `separator`)
+  and the legacy action-row buttons/selects. Link buttons become links; other
+  interactive components are shown as text. Interaction callbacks are not
+  supported.
+- `poll` payloads are rendered as static cards (question, answers, duration
+  and single/multiple-choice metadata). Voting itself is not supported.
 - `username`, `avatar_url` and `icon_url` override the hook's display name and
   avatar for that message. Remote avatars must be public HTTPS images up to
   512 KiB and are uploaded to Matrix media and cached.
-- Discord tokens such as `<@user>`, `<@&role>`, `<#channel>`, custom emoji
-  (`<:name:id>`) and `<t:epoch:style>` timestamps are converted to readable
-  text. Discord's `||spoiler||`, `__underline__`, `-# subtext` and `>>>`
-  blockquote Markdown are supported.
+- Discord tokens such as `<@user>`, `<@&role>`, `<#channel>` and
+  `<t:epoch:style>` timestamps are converted to readable text. Custom emoji
+  (`<:name:id>` / `<a:name:id>`) are fetched from the Discord CDN, uploaded to
+  Matrix media and shown inline (falling back to `:name:`). Discord's
+  `||spoiler||`, `__underline__`, `-# subtext` and `>>>` blockquote Markdown
+  are supported; fenced code blocks keep their language class and are protected
+  from other formatting passes, and nested lists are supported.
 - Attachments can be sent as `multipart/form-data` with a `payload_json` field
   and `files[n]` parts. Files are uploaded as Matrix media events after the
-  text/embed message. The whole request (including attachments) is subject to
+  text/embed message. Discord `attachments[].description` metadata becomes a
+  Matrix media caption. The whole request (including attachments) is subject to
   `max_body_bytes`.
 - Add `?wait=true` (or `?wait=1`) to receive HTTP 200 with a simplified Discord
   message object: the first Matrix event ID, room ID, content, timestamp and

@@ -23,9 +23,11 @@ from mautrix.errors import MNotFound
 
 from .migrations import upgrade_table
 from .payloads import (
-    Action, ActionsPart, Card, CardPart, DividerPart, ImagePart,
-    NormalizedMessage, TextPart, adapt_github, resolve_parser,
+    Action, ActionsPart, Card, CardPart, ContainerPart, DividerPart,
+    ImagePart, NormalizedMessage, PollPart, TextPart, adapt_github,
+    resolve_parser,
 )
+from .discord_adapter import adapt_discord
 from .slack_adapter import adapt_slack
 from .jira_adapter import adapt_jira
 
@@ -109,6 +111,9 @@ AVATAR_ALLOWED_TYPES = {
 
 MEDIA_CACHE_MAX = 2000
 MEDIA_ALLOWED_TYPES = dict(AVATAR_ALLOWED_TYPES)
+DISCORD_CUSTOM_EMOJI_RE = re.compile(
+    r"<(?P<anim>a?):(?P<name>[A-Za-z0-9_~+\-]{1,64}):(?P<id>\d{5,30})>"
+)
 
 # Internal marker emitted by render_embeds() for an uploaded inline image.
 # Both the marker-line filter and the inline token are stripped from the
@@ -580,13 +585,24 @@ def markdown_to_html(md: str) -> str:
     # 1) Escape all HTML up front
     text = _escape_html(text)
 
-    # 2) Fenced code blocks: ```lang?\n...\n```
-    def _codeblock_repl(m):
-        # group(1) is optional language (ignored), group(2) is the code (already escaped)
-        code = m.group(2)
-        return f"<pre><code>{code}</code></pre>"
+    # 2) Fenced code blocks: guarded by placeholders
+    code_blocks: List[str] = []
 
-    text = re.sub(r"```([^\n`]*)\n([\s\S]*?)```", _codeblock_repl, text, flags=re.MULTILINE)
+    def _codeblock_repl(m):
+        code = m.group(2)
+        language = (m.group(1) or "").strip().lower()
+        cls = ""
+        if re.fullmatch(r"[a-z0-9_+-]{1,20}", language):
+            cls = f' class="language-{language}"'
+        token = f"\x01MXCODEBLK{len(code_blocks)}\x02"
+        code_blocks.append(f"<pre><code{cls}>{code}</code></pre>")
+        return token
+
+    text = re.sub(
+        r"(?m)^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$",
+        _codeblock_repl,
+        text,
+    )
 
     # 3) Inline code: `code` (not inside fenced blocks anymore). Protect the
     # code spans from emphasis/link transforms until the end.
@@ -645,8 +661,6 @@ def markdown_to_html(md: str) -> str:
     lines = text.split("\n")
     blocks: List[str] = []
     plain_lines: List[str] = []
-    list_kind: Optional[str] = None
-    list_items: List[str] = []
     bq_lines: List[str] = []
     pre_lines: List[str] = []
     in_pre = False
@@ -658,15 +672,6 @@ def markdown_to_html(md: str) -> str:
             blocks.append("<p>" + "<br>".join(plain_lines) + "</p>")
             plain_lines = []
 
-    def flush_list() -> None:
-        nonlocal list_kind, list_items
-        if list_kind is not None:
-            blocks.append(
-                f"<{list_kind}>\n" + "\n".join(list_items) + f"\n</{list_kind}>"
-            )
-            list_kind = None
-            list_items = []
-
     def flush_bq() -> None:
         nonlocal bq_lines
         if bq_lines:
@@ -675,7 +680,42 @@ def markdown_to_html(md: str) -> str:
             )
             bq_lines = []
 
-    for ln in lines:
+    def list_match(line: str):
+        expanded = line.replace("\t", "    ")
+        stripped_line = expanded.lstrip(" ")
+        indent = len(expanded) - len(stripped_line)
+        m_ol = re.match(r"^\d+\.\s+(.*)$", stripped_line)
+        if m_ol:
+            return (indent, "ol", m_ol.group(1))
+        m_ul = re.match(r"^[-*]\s+(.*)$", stripped_line)
+        if m_ul:
+            return (indent, "ul", m_ul.group(1))
+        return None
+
+    def render_list(entries, pos: int, base_indent: int):
+        kind = entries[pos][1]
+        parts = [f"<{kind}>"]
+        while pos < len(entries):
+            ind, k, item_text = entries[pos]
+            if ind < base_indent:
+                break
+            if ind == base_indent and k != kind:
+                break
+            if ind > base_indent:
+                nested, pos = render_list(entries, pos, ind)
+                if parts[-1].endswith("</li>"):
+                    parts[-1] = parts[-1][:-5] + "\n" + nested + "</li>"
+                else:
+                    parts.append(nested)
+                continue
+            parts.append(f"<li>{item_text}</li>")
+            pos += 1
+        parts.append(f"</{kind}>")
+        return "\n".join(parts), pos
+
+    idx = 0
+    while idx < len(lines):
+        ln = lines[idx]
         stripped = ln.strip()
 
         if in_pre:
@@ -684,106 +724,110 @@ def markdown_to_html(md: str) -> str:
                 blocks.append("\n".join(pre_lines))
                 pre_lines = []
                 in_pre = False
+            idx += 1
+            continue
+
+        m_cb = re.match(r"^\x01MXCODEBLK(\d+)\x02$", stripped)
+        if m_cb:
+            flush_plain()
+            flush_bq()
+            blocks.append(stripped)
+            idx += 1
             continue
 
         if stripped == "\x00MXEMBEDSTART\x00":
             flush_plain()
-            flush_list()
             flush_bq()
             if not in_card:
                 blocks.append("<blockquote>")
                 in_card = True
+            idx += 1
             continue
         if stripped == "\x00MXEMBEDEND\x00":
             flush_plain()
-            flush_list()
             flush_bq()
             if in_card:
                 blocks.append("</blockquote>")
                 in_card = False
+            idx += 1
             continue
 
         if not stripped:
             flush_plain()
-            flush_list()
             flush_bq()
+            idx += 1
             continue
 
         if "<pre" in stripped:
             flush_plain()
-            flush_list()
             flush_bq()
             if "</pre>" in stripped:
                 blocks.append(ln)
             else:
                 pre_lines = [ln]
                 in_pre = True
+            idx += 1
             continue
 
         # Horizontal rule
         if re.match(r"^(\*\s*\*\s*\*|-{3,}|_{3,})\s*$", stripped):
             flush_plain()
-            flush_list()
             flush_bq()
             blocks.append("<hr>")
+            idx += 1
             continue
 
         # Headings: ^#{1..6} <space> text
         m_h = re.match(r"^\s*(#{1,6})\s+(.+?)\s*$", ln)
         if m_h:
             flush_plain()
-            flush_list()
             flush_bq()
             level = len(m_h.group(1))
             blocks.append(f"<h{level}>{m_h.group(2)}</h{level}>")
+            idx += 1
             continue
 
         # Blockquote line: leading ">" (escaped to &gt; in step 1)
         m_bq = re.match(r"^\s*(?:>|&gt;)\s?(.*)$", ln)
         if m_bq:
             flush_plain()
-            flush_list()
             bq_lines.append(m_bq.group(1))
+            idx += 1
             continue
 
         # Discord subtext: -# text
         m_sub = re.match(r"^\s*-#\s+(.*)$", ln)
         if m_sub:
             flush_plain()
-            flush_list()
             flush_bq()
             blocks.append(f"<small>{m_sub.group(1)}</small>")
+            idx += 1
             continue
 
-        # Ordered list: "1. item"
-        m_ol = re.match(r"^\s*\d+\.\s+(.*)$", ln)
-        if m_ol:
+        # Lists (including nested bullet/ordered lists)
+        if list_match(ln) is not None:
             flush_plain()
             flush_bq()
-            if list_kind != "ol":
-                flush_list()
-                list_kind = "ol"
-            list_items.append(f"<li>{m_ol.group(1)}</li>")
-            continue
-
-        # Unordered list: "- item" or "* item"
-        m_ul = re.match(r"^\s*[-*]\s+(.*)$", ln)
-        if m_ul:
-            flush_plain()
-            flush_bq()
-            if list_kind != "ul":
-                flush_list()
-                list_kind = "ul"
-            list_items.append(f"<li>{m_ul.group(1)}</li>")
+            entries = []
+            while idx < len(lines):
+                lm = list_match(lines[idx])
+                if lm is None:
+                    break
+                entries.append(lm)
+                idx += 1
+            pos = 0
+            while pos < len(entries):
+                base_indent = entries[pos][0]
+                list_html, pos = render_list(entries, pos, base_indent)
+                blocks.append(list_html)
             continue
 
         # Plain line
-        flush_list()
         flush_bq()
         plain_lines.append(ln)
+        idx += 1
 
     flush_plain()
-    flush_list()
     flush_bq()
     if pre_lines:
         blocks.append("\n".join(pre_lines))
@@ -793,6 +837,11 @@ def markdown_to_html(md: str) -> str:
         html_out,
     )
     html_out = html_out.replace(EMBED_COLOR_CLOSE, "</span>")
+    html_out = re.sub(
+        r"\x01MXCODEBLK(\d+)\x02",
+        lambda m: code_blocks[int(m.group(1))],
+        html_out,
+    )
     html_out = _unescape_md_text_html(html_out)
     html_out = _restore_embed_images(html_out)
     html_out = re.sub(
@@ -863,7 +912,12 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
             aurl = _safe_http_url(author.get("url"))
             if aname:
                 link = _render_link(aname, aurl, plain)
-                lines.append(link if plain else f"*{link}*")
+                atext = link if plain else f"*{link}*"
+                aicon = author.get("_inline_media")
+                if (not plain and isinstance(aicon, dict)
+                        and str(aicon.get("src") or "").startswith("mxc://")):
+                    atext = _embed_image_token(aicon) + " " + atext
+                lines.append(atext)
 
         color = _embed_color_hex(emb.get("color")) if not plain else None
         title = _single_line(_truncate_chars(emb.get("title"), 256))
@@ -885,6 +939,13 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
 
         fields = emb.get("fields")
         if isinstance(fields, list):
+            pending_inline: List[str] = []
+
+            def _flush_inline():
+                if pending_inline:
+                    lines.append(" • ".join(pending_inline))
+                    pending_inline.clear()
+
             for field in fields:
                 if not isinstance(field, dict):
                     continue
@@ -894,13 +955,17 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
                     if plain:
                         lines.append(f"{fname}: {fval}")
                     elif field.get("inline"):
-                        lines.append(f"**{escape_md(fname)}**: {fval}")
+                        pending_inline.append(f"**{escape_md(fname)}**: {fval}")
                     else:
+                        _flush_inline()
                         lines.append(f"**{escape_md(fname)}**\n{fval}")
                 elif fname:
+                    _flush_inline()
                     lines.append(fname if plain else f"**{escape_md(fname)}**")
                 elif fval:
+                    _flush_inline()
                     lines.append(fval)
+            _flush_inline()
 
         for key, label in (("thumbnail", "Thumbnail"), ("image", "Image"), ("video", "Video")):
             media = emb.get(key)
@@ -929,7 +994,12 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
         tail = [part for part in (footer_text, ts) if part]
         if tail:
             joined = " • ".join(tail)
-            lines.append(joined if plain else f"*{joined}*")
+            ftext = joined if plain else f"*{joined}*"
+            ficon = footer.get("_inline_media") if isinstance(footer, dict) else None
+            if (not plain and isinstance(ficon, dict)
+                    and str(ficon.get("src") or "").startswith("mxc://")):
+                ftext = _embed_image_token(ficon) + " " + ftext
+            lines.append(ftext)
 
         if lines:
             block = "\n".join(lines)
@@ -2653,6 +2723,7 @@ class RoomWebhooksPlugin(Plugin):
             return embeds
         max_media = 4
         attempts = 0
+        emoji_state = {"count": 0, "max": 8}
         out: List[Any] = []
         for emb in embeds:
             if isinstance(emb, Card):
@@ -2682,6 +2753,43 @@ class RoomWebhooksPlugin(Plugin):
                     "alt": label,
                 }
                 copy[key] = mcopy
+            for key, label in (("author", "Author"), ("footer", "Footer")):
+                icon_obj = emb.get(key)
+                if not isinstance(icon_obj, dict):
+                    continue
+                icon_url = icon_obj.get("icon_url")
+                if not isinstance(icon_url, str) or not icon_url.strip():
+                    continue
+                if attempts >= max_media:
+                    continue
+                attempts += 1
+                resolved = await self._resolve_media_url(icon_url, thumbnail=True)
+                if resolved:
+                    icopy = dict(icon_obj)
+                    icopy["_inline_media"] = {
+                        "src": resolved["mxc"],
+                        "width": 24,
+                        "height": 24,
+                        "alt": label,
+                    }
+                    copy[key] = icopy
+            if isinstance(copy.get("description"), str):
+                copy["description"] = await self._resolve_discord_emojis(
+                    copy["description"], "markdown", emoji_state
+                )
+            if isinstance(copy.get("fields"), list):
+                new_fields = []
+                for field in copy["fields"]:
+                    if isinstance(field, dict):
+                        fcopy = dict(field)
+                        if isinstance(fcopy.get("value"), str):
+                            fcopy["value"] = await self._resolve_discord_emojis(
+                                fcopy["value"], "markdown", emoji_state
+                            )
+                        new_fields.append(fcopy)
+                    else:
+                        new_fields.append(field)
+                copy["fields"] = new_fields
             out.append(copy)
         return out
 
@@ -2826,6 +2934,44 @@ class RoomWebhooksPlugin(Plugin):
             chunks[-1] += f"\n… [truncated: {dropped} more chunk(s) dropped]"
         return chunks
 
+    async def _resolve_discord_emojis(
+        self, text: Any, fmt: str = "markdown",
+        state: Optional[Dict[str, int]] = None
+    ) -> Any:
+        if not isinstance(text, str) or "<" not in text:
+            return text
+        if fmt == "plaintext":
+            return DISCORD_CUSTOM_EMOJI_RE.sub(lambda m: f":{m.group('name')}:", text)
+        matches = list(DISCORD_CUSTOM_EMOJI_RE.finditer(text))
+        if not matches:
+            return text
+        if state is None:
+            state = {"count": 0, "max": 8}
+        out: List[str] = []
+        last = 0
+        for m in matches:
+            out.append(text[last:m.start()])
+            last = m.end()
+            name = m.group("name")
+            if state.get("count", 0) >= state.get("max", 8):
+                out.append(f":{name}:")
+                continue
+            state["count"] = state.get("count", 0) + 1
+            ext = "gif" if m.group("anim") == "a" else "png"
+            url = f"https://cdn.discordapp.com/emojis/{m.group('id')}.{ext}?size=64"
+            resolved = await self._resolve_media_url(url)
+            if resolved:
+                out.append(_embed_image_token({
+                    "src": resolved["mxc"],
+                    "width": 24,
+                    "height": 24,
+                    "alt": name,
+                }))
+            else:
+                out.append(f":{name}:")
+        out.append(text[last:])
+        return "".join(out)
+
     @staticmethod
     def _actions_to_components(actions: Any) -> List[Dict[str, Any]]:
         comps: List[Dict[str, Any]] = []
@@ -2853,10 +2999,11 @@ class RoomWebhooksPlugin(Plugin):
                 })
         return comps
 
-    async def _prepare_parts_media(self, parts: List[Any]) -> List[Any]:
+    async def _prepare_parts_media(self, parts: List[Any], fmt: str = "markdown") -> List[Any]:
         out: List[Any] = []
         max_media = 4
         attempts = 0
+        emoji_state = {"count": 0, "max": 8}
         for part in copy.deepcopy(parts):
             if isinstance(part, CardPart):
                 card = part.card
@@ -2884,11 +3031,35 @@ class RoomWebhooksPlugin(Plugin):
                         "alt": label,
                     }
                     setattr(card, attr, mcopy)
+                for attr, label in (("author", "Author"), ("footer", "Footer")):
+                    icon_obj = getattr(card, attr, None)
+                    if not isinstance(icon_obj, dict):
+                        continue
+                    icon_url = icon_obj.get("icon_url")
+                    if not isinstance(icon_url, str) or not icon_url.strip():
+                        continue
+                    if attempts >= max_media:
+                        continue
+                    attempts += 1
+                    resolved = await self._resolve_media_url(icon_url, thumbnail=True)
+                    if resolved:
+                        icopy = dict(icon_obj)
+                        icopy["_inline_media"] = {
+                            "src": resolved["mxc"],
+                            "width": 24,
+                            "height": 24,
+                            "alt": label,
+                        }
+                        setattr(card, attr, icopy)
+                card.description = await self._resolve_discord_emojis(card.description, fmt, emoji_state)
+                for field in card.fields:
+                    if isinstance(field, dict) and isinstance(field.get("value"), str):
+                        field["value"] = await self._resolve_discord_emojis(field["value"], fmt, emoji_state)
             elif isinstance(part, ImagePart):
                 url = (part.url or "").strip()
                 if url and attempts < max_media:
                     attempts += 1
-                    resolved = await self._resolve_media_url(url)
+                    resolved = await self._resolve_media_url(url, thumbnail=part.small)
                     if resolved:
                         part.inline_media = {
                             "src": resolved["mxc"],
@@ -2896,6 +3067,14 @@ class RoomWebhooksPlugin(Plugin):
                             "height": resolved.get("height") or 0,
                             "alt": part.alt or part.title or "Image",
                         }
+            elif isinstance(part, TextPart):
+                part.text = await self._resolve_discord_emojis(part.text, fmt, emoji_state)
+            elif isinstance(part, PollPart):
+                part.question = await self._resolve_discord_emojis(part.question, fmt, emoji_state)
+                part.answers = [
+                    await self._resolve_discord_emojis(a, fmt, emoji_state)
+                    for a in part.answers
+                ]
             out.append(part)
         return out
 
@@ -2909,14 +3088,20 @@ class RoomWebhooksPlugin(Plugin):
         lines: List[str] = []
         inline = part.inline_media if isinstance(part.inline_media, dict) else None
         if inline and str(inline.get("src") or "").startswith("mxc://"):
-            lines.append(_embed_image_token({
+            token = _embed_image_token({
                 "src": inline["src"],
                 "width": inline.get("width") or 0,
                 "height": inline.get("height") or 0,
                 "alt": part.alt or label,
-            }))
+            })
+            if part.spoiler:
+                token = "||" + token + "||"
+            lines.append(token)
         if link_url:
-            lines.append(f"[{_escape_md_label(label)}]({link_url})")
+            link_md = f"[{_escape_md_label(label)}]({link_url})"
+            if part.spoiler and fmt != "plaintext":
+                link_md = "||" + link_md + "||"
+            lines.append(link_md)
         if not lines and label:
             lines.append(_escape_md_label(label))
         md = "\n".join(lines)
@@ -2957,6 +3142,33 @@ class RoomWebhooksPlugin(Plugin):
                 out = self._render_image_part(part, fmt)
                 if out:
                     rendered.append(out)
+            elif isinstance(part, ContainerPart):
+                if fmt == "plaintext":
+                    out = self._render_parts(part.parts, "plaintext")
+                    if out:
+                        rendered.append(out)
+                else:
+                    inner = self._render_parts(part.parts, "markdown")
+                    color = _embed_color_hex(part.color) if part.color is not None else None
+                    if color:
+                        swatch = _embed_color_mark("■", color)
+                        inner = swatch + ("\n" + inner if inner else "")
+                    block = "<!-- mx-embed-card -->\n" + inner + "\n<!-- /mx-embed-card -->"
+                    rendered.append(markdown_to_html(block) if fmt == "html" else block)
+            elif isinstance(part, PollPart):
+                meta = []
+                if part.duration:
+                    meta.append(f"Duration: {part.duration}h")
+                meta.append("Multiple choice: yes" if part.multiselect else "Single choice")
+                card = Card(
+                    title=f"Poll: {part.question}" if part.question else "Poll",
+                    description="\n".join(f"- {a}" for a in part.answers),
+                    color=0x3498DB,
+                    footer={"text": " • ".join(meta)} if meta else None,
+                )
+                out = render_embeds([card], fmt)
+                if out:
+                    rendered.append(out)
         sep = "\n" if fmt == "html" else "\n\n"
         return sep.join(rendered)
 
@@ -2973,6 +3185,8 @@ class RoomWebhooksPlugin(Plugin):
             normalized = adapt_slack(data, headers)
         elif parser_used == "jira":
             normalized = adapt_jira(data, headers)
+        elif parser_used == "discord":
+            normalized = adapt_discord(data, headers)
         fmt = (row["fmt"] or self.config["message_format"]).lower()
         msgtype = (row["msgtype"] or self.config["message_type"])
         prefix_enabled = bool(row.get("profile_prefix_fallback", True))
@@ -3010,7 +3224,7 @@ class RoomWebhooksPlugin(Plugin):
             if normalized is not None and normalized.parts:
                 parts_input = normalized.parts
                 if fmt in ("markdown", "html"):
-                    parts_input = await self._prepare_parts_media(parts_input)
+                    parts_input = await self._prepare_parts_media(parts_input, fmt)
                 text_to_send = self._render_parts(parts_input, fmt) or None
                 text_fmt = "html" if fmt == "html" else fmt
             else:
@@ -3024,6 +3238,8 @@ class RoomWebhooksPlugin(Plugin):
                     components_source = data.get("components")
                 if fmt in ("markdown", "html"):
                     embeds_source = await self._prepare_embeds_media(embeds_source)
+                    if body is not None and str(body).strip() != "":
+                        body = await self._resolve_discord_emojis(str(body), fmt)
                 embeds_text = render_embeds(embeds_source, fmt)
                 parts: List[str] = []
                 if body is not None and str(body).strip() != "":
@@ -3106,6 +3322,18 @@ class RoomWebhooksPlugin(Plugin):
             )
             return False, "send_failed", []
 
+        desc_by_name: Dict[str, str] = {}
+        raw_atts = data.get("attachments") if isinstance(data, dict) else None
+        if isinstance(raw_atts, list):
+            for att in raw_atts:
+                if not isinstance(att, dict):
+                    continue
+                desc = att.get("description")
+                if not isinstance(desc, str) or not desc.strip():
+                    continue
+                aname = sanitize_filename(att.get("filename"))
+                if aname:
+                    desc_by_name[aname] = desc.strip()
         sent_attachments: List[Dict[str, Any]] = []
         for f in files:
             payload = f.get("data")
@@ -3126,12 +3354,21 @@ class RoomWebhooksPlugin(Plugin):
                 media_type, info_cls = MessageType.FILE, FileInfo
             try:
                 mxc = str(await self.client.upload_media(raw, mime_type=ctype, filename=filename))
+                caption = desc_by_name.get(filename) or desc_by_name.get(sanitize_filename(f.get("filename")))
+                content_kwargs: Dict[str, Any] = {}
+                if caption:
+                    content_kwargs["body"] = caption
+                    content_kwargs["format"] = Format.HTML
+                    cap_html = html.escape(caption).replace("\n", "<br>")
+                    content_kwargs["formatted_body"] = f"<p>{cap_html}</p>"
+                else:
+                    content_kwargs["body"] = filename
                 mec = MediaMessageEventContent(
                     msgtype=media_type,
-                    body=filename,
                     url=mxc,
                     filename=filename,
                     info=info_cls(mimetype=ctype, size=len(raw)),
+                    **content_kwargs,
                 )
                 mec["com.beeper.per_message_profile"] = {
                     "id": prof_id,

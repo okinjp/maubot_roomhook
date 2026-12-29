@@ -121,7 +121,24 @@ class ImagePart:
     alt: str = ""
     title: str = ""
     link_url: str = ""
+    small: bool = False
+    spoiler: bool = False
     inline_media: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class ContainerPart:
+    color: Optional[Any] = None
+    spoiler: bool = False
+    parts: List[Any] = field(default_factory=list)
+
+
+@dataclass
+class PollPart:
+    question: str = ""
+    answers: List[str] = field(default_factory=list)
+    duration: Optional[int] = None
+    multiselect: bool = False
 
 
 @dataclass
@@ -185,6 +202,17 @@ def resolve_parser(parser: Optional[str], headers: Optional[Dict[str, Any]],
             for a in attachments
         ):
             return "slack"
+        flags = data.get("flags")
+        if isinstance(flags, int) and (flags & (1 << 15)):
+            return "discord"
+        if isinstance(data.get("poll"), dict):
+            return "discord"
+        comps = data.get("components")
+        if isinstance(comps, list) and any(
+            isinstance(c, dict) and c.get("type") in (9, 11, 12, 13, 14, 17, 24, 25)
+            for c in comps
+        ):
+            return "discord"
     return "auto"
 
 
