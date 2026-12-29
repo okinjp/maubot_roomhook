@@ -1068,7 +1068,7 @@ class RoomWebhooksPlugin(Plugin):
             return
         await self.client.send_notice(
             evt.room_id,
-            f"Done. Path endpoint changes to …/hook/{new_room}… (Bearer /send endpoint is unaffected)."
+            "Done. Webhooks now target the upgraded room (tokens and endpoints are unchanged)."
         )
         try:
             await self.client.leave_room(evt.room_id)
@@ -1085,7 +1085,7 @@ class RoomWebhooksPlugin(Plugin):
 
     @command.new(name="url")
     async def cmd_url(self, evt: MessageEvent) -> None:
-        await self._reply(evt, f"`{self.webapp_url}send` and `{self.webapp_url}hook/<token>`")
+        await self._reply(evt, f"`{self.webapp_url}send` and `{self.webapp_url}<token>`")
 
     # ---- commands ----
     @command.new(name="webhook", require_subcommand=True, help="Manage webhooks in this room")
@@ -1166,7 +1166,7 @@ class RoomWebhooksPlugin(Plugin):
             "**HTTP**\n"
             "- `POST /send` with `Authorization: Bearer <token>` and JSON `{ \"message\": \"hi\" }`\n"
             "- Recognized message fields: `message`, `text`, `msg`, `content`, `body` (+ optional `title`); anything else is posted as raw JSON\n"
-            "- Or: `POST /hook/<token>` (path token)\n"
+            "- Or: `POST /<token>` (path token; legacy `/hook/<token>` still works)\n"
             "- Optional per-request profile override: `\"_profile\": {\"id\":\"…\",\"displayname\":\"…\",\"avatar_url\":\"mxc://…\"}`\n"
         )
         await self._notice(evt.room_id, text, markdown=True)
@@ -1246,7 +1246,7 @@ class RoomWebhooksPlugin(Plugin):
             """, rid_s, name, tok_h, str(evt.sender), now_ms())
 
         url_send = f"{self.webapp_url}send"
-        url_path = f"{self.webapp_url}hook/{tok}"
+        url_path = f"{self.webapp_url}{tok}"
         text = (
             "🔗 **Webhook created**\n\n"
             f"**Primary (Bearer):**\n"
@@ -1333,7 +1333,7 @@ class RoomWebhooksPlugin(Plugin):
         """, tok_h, str(evt.sender), now_ms(), rid_s, name)
 
         url_send = f"{self.webapp_url}send"
-        url_path = f"{self.webapp_url}hook/{tok}"
+        url_path = f"{self.webapp_url}{tok}"
         ev_id = await self._notice(
             evt.room_id,
             f"🔁 New token for **{name}**\n\n"
@@ -1404,7 +1404,7 @@ class RoomWebhooksPlugin(Plugin):
             await self._reply(evt, "No active hook.")
             return
         url_send = f"{self.webapp_url}send"
-        url_path = f"{self.webapp_url}hook/<token>"
+        url_path = f"{self.webapp_url}<token>"
         await self._notice(
             evt.room_id,
             f"**{name}**\n"
@@ -1907,6 +1907,11 @@ class RoomWebhooksPlugin(Plugin):
             )
         return Response(status=204)
 
+    async def _run_path_token(self, req: Request, token: str) -> Response:
+        if not self.config["enable_path_token_route"]:
+            return Response(status=404, text="not_found")
+        return await self._run_webhook(req, token)
+
     @web.post("/send")
     async def handle_send(self, req: Request) -> Response:
         token = parse_auth_token(req, self.config["allow_query_token"])
@@ -1914,10 +1919,15 @@ class RoomWebhooksPlugin(Plugin):
 
     @web.post("/hook/{token}")
     async def handle_hook_token(self, req: Request) -> Response:
-        if not self.config["enable_path_token_route"]:
-            return Response(status=404, text="not_found")
         token = req.match_info["token"]
-        return await self._run_webhook(req, token)
+        return await self._run_path_token(req, token)
+
+    @web.post("/{token}")
+    async def handle_short_token(self, req: Request) -> Response:
+        token = req.match_info["token"]
+        if token == "send":
+            return await self.handle_send(req)
+        return await self._run_path_token(req, token)
 
     def _err_to_resp(self, err: Optional[str]) -> Response:
         if err == "bad_token":

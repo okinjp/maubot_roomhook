@@ -15,7 +15,7 @@ You can define in your config;
 - Only allow users from your homeserver to use this bot
 - PL needed to use bot
 - Whether per-hook `fmt=html` (raw HTML into `formatted_body`) is allowed — off by default; only enable if every webhook source is trusted
-- Whether the `/hook/<token>` path-token route is enabled (path tokens end up in proxy/access logs, browser history, etc.)
+- Whether the path-token routes `/<token>` (and legacy `/hook/<token>`) are enabled (path tokens end up in proxy/access logs, browser history, etc.)
 - PLus a bit more; this is not fully polished
 
 ### Notes on management rooms and tokens
@@ -56,6 +56,17 @@ holding the token now posts into the new room. Run `!webhook rotate`
 afterwards if that is not what you want.
 
 Works in v12 rooms since Maubot works in v12 rooms..
+
+### Webhook URLs
+
+Each hook has two endpoint forms under the plugin base URL
+(`webapp_url`, e.g. `https://matrix.example/webhook/<instance>/`):
+
+- Bearer: `POST <base>/send` with `Authorization: Bearer <token>`
+- Path token: `POST <base>/<token>`
+
+The legacy path `POST <base>/hook/<token>` is still accepted for
+backwards compatibility. `!webhook show` displays the short path form.
 
 ### Discord-compatible payloads
 

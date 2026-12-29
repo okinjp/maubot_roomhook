@@ -392,14 +392,67 @@ def test_handle_hook_token_route_enabled_and_disabled():
         return Response(status=204)
 
     p._run_webhook = rw
-    p.config["enable_path_token_route"] = False
-    resp = asyncio.run(p.handle_hook_token(FakeRequest(match_info={"token": "t"})))
-    assert resp.status == 404
-    assert resp.text == "not_found"
+    for handler in (p.handle_hook_token, p.handle_short_token):
+        seen.clear()
+        p.config["enable_path_token_route"] = False
+        resp = asyncio.run(handler(FakeRequest(match_info={"token": "t"})))
+        assert resp.status == 404
+        assert resp.text == "not_found"
+        p.config["enable_path_token_route"] = True
+        resp = asyncio.run(handler(FakeRequest(match_info={"token": "t"})))
+        assert resp.status == 204
+        assert seen == ["t"]
+
+
+def test_web_routes_prefer_send_and_support_short_and_legacy_hook_paths():
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    p = make_delivery_plugin()
     p.config["enable_path_token_route"] = True
-    resp = asyncio.run(p.handle_hook_token(FakeRequest(match_info={"token": "t"})))
+    seen = []
+
+    async def rw(req, token):
+        seen.append(token)
+        return Response(status=204)
+
+    p._run_webhook = rw
+
+    async def main():
+        app = web.Application()
+        for key in dir(type(p)):
+            handler = getattr(type(p), key)
+            for method, path, kwargs in getattr(handler, "__mb_web_handler__", []):
+                app.router.add_route(method, path, getattr(p, key), **kwargs)
+        async with TestClient(TestServer(app)) as client:
+            resp_send = await client.post(
+                "/send", headers={hdrs.AUTHORIZATION: "Bearer bearer-token"}
+            )
+            resp_legacy = await client.post("/hook/legacy-token")
+            resp_short = await client.post("/short-token")
+        return resp_send.status, resp_legacy.status, resp_short.status
+
+    assert asyncio.run(main()) == (204, 204, 204)
+    assert seen == ["bearer-token", "legacy-token", "short-token"]
+
+
+def test_short_token_route_handles_send_path_even_if_registered_first():
+    p = make_delivery_plugin()
+    p.config["enable_path_token_route"] = True
+    seen = []
+
+    async def rw(req, token):
+        seen.append(token)
+        return Response(status=204)
+
+    p._run_webhook = rw
+    req = FakeRequest(
+        headers={hdrs.AUTHORIZATION: "Bearer bearer-token"},
+        match_info={"token": "send"},
+    )
+    resp = asyncio.run(p.handle_short_token(req))
     assert resp.status == 204
-    assert seen == ["t"]
+    assert seen == ["bearer-token"]
 
 
 # ---- _deliver_by_token ----

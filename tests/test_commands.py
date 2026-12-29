@@ -249,7 +249,8 @@ async def test_roomid_and_url_commands():
     assert last_reply(p) == f"`{ROOM}`"
     await call(p, "cmd_url", evt())
     assert "https://hooks.example/send" in last_reply(p)
-    assert "https://hooks.example/hook/<token>" in last_reply(p)
+    assert "https://hooks.example/<token>" in last_reply(p)
+    assert "/hook/" not in last_reply(p)
 
 
 async def test_webhook_help_and_local_restriction():
@@ -327,7 +328,8 @@ async def test_webhook_add_creates_hook_and_posts_token_notice(db, monkeypatch):
 
     md = last_markdown(p)
     assert TOKEN in md
-    assert "https://hooks.example/hook/" + TOKEN in md
+    assert "https://hooks.example/" + TOKEN in md
+    assert "https://hooks.example/hook/" not in md
     assert "https://hooks.example/send" in md
     assert row["last_token_event_id"] == "$sent1"
     assert row["last_token_room_id"] == ROOM
@@ -430,7 +432,10 @@ async def test_webhook_rotate_updates_token_and_notice(db, monkeypatch):
     assert row["token_hash"] == sha256_hex(TOKEN)
     assert row["rotation"] == 3
     assert row["last_token_event_id"] == "$sent1"
-    assert TOKEN in last_markdown(p)
+    md = last_markdown(p)
+    assert TOKEN in md
+    assert "https://hooks.example/" + TOKEN in md
+    assert "https://hooks.example/hook/" not in md
 
 
 async def test_webhook_rotate_errors(db):
@@ -471,7 +476,8 @@ async def test_webhook_show_states(db):
     md = last_markdown(p)
     assert "deploy" in md
     assert "https://hooks.example/send" in md
-    assert "https://hooks.example/hook/<token>" in md
+    assert "https://hooks.example/<token>" in md
+    assert "https://hooks.example/hook/" not in md
     await seed_hook(db, name="off", revoked=True)
     await call(p, "webhook_show", evt(), "off")
     assert "No active hook" in last_reply(p)
