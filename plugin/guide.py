@@ -159,9 +159,23 @@ def render_guide_markdown(
 - `jira` — Jira Cloud Webhook として処理
 - `openwebui` — Open WebUI Event Webhook エンベロープとして処理
 
-## リクエスト例
+## 対象ボット
 
-### 汎用 Bearer
+- {bot_plain}
+
+## セキュリティと注意
+
+- トークンは作成時のみ表示されます
+- `!webhook save <name>` でトークン投稿を早めに削除してください
+- Path token URLはアクセスログに残る可能性があります
+- 漏洩したら `!webhook rotate <name>` で再発行してください
+- 不要になったフックは `!webhook delete <name>` で削除してください
+
+## 参考
+
+### リクエスト例
+
+#### 汎用 Bearer
 
 ```bash
 curl -X POST "{base}/send" \\
@@ -170,7 +184,7 @@ curl -X POST "{base}/send" \\
   -d '{{"message":"hello"}}'
 ```
 
-### Path token
+#### Path token
 
 ```bash
 curl -X POST "{base}/<token>" \\
@@ -178,7 +192,7 @@ curl -X POST "{base}/<token>" \\
   -d '{{"message":"hello"}}'
 ```
 
-### Discord形式
+#### Discord形式
 
 ```json
 {{
@@ -194,7 +208,7 @@ curl -X POST "{base}/<token>" \\
 }}
 ```
 
-### Slack形式
+#### Slack形式
 
 ```json
 {{
@@ -208,29 +222,18 @@ curl -X POST "{base}/<token>" \\
 }}
 ```
 
-### GitHub形式
+#### GitHub形式
 
 GitHub WebhookのPayload URLに `{base}/<token>` を設定し、Content-Typeを `application/json`、Secretを空欄にします。
 
-### Jira Cloud形式
+#### Jira Cloud形式
 
 Jira Cloud Webhook URLに `{base}/<token>` を設定します。
 
-## ヘルスチェック
+### ヘルスチェック
 
 - `GET {base}/health`
 - 正常時: HTTP 200、`{{"status":"ok","checks":{{"plugin":"ok","database":"ok","matrix":"ok"}}}}`
 - 異常時: HTTP 503
-
-## 対象ボット
-
-- {bot_plain}
-
-## セキュリティと注意
-
-- トークンは作成時のみ表示されます
-- `!webhook save <name>` でトークン投稿を早めに削除してください
-- Path token URLはアクセスログに残る可能性があります
-- 漏洩したら `!webhook rotate <name>` で再発行してください
-- 不要になったフックは `!webhook delete <name>` で削除してください{operator_block}
+{operator_block}
 """
