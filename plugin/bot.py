@@ -2352,6 +2352,95 @@ class RoomWebhooksPlugin(Plugin):
             chunks[-1] += f"\n… [truncated: {dropped} more chunk(s) dropped]"
         return chunks
 
+    async def _send_preview_cards(
+        self,
+        room: RoomID,
+        row: Dict[str, Any],
+        data: Dict[str, Any],
+        msgtype: str,
+    ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+        """TEMPORARY preview helper: send embed card layout variants to a room."""
+        embeds = data.get("embeds")
+        if not isinstance(embeds, list) or not embeds or not isinstance(embeds[0], dict):
+            return False, "bad_request", None
+        emb = embeds[0]
+        title = _single_line(_truncate_chars(emb.get("title"), 256))
+        url = _safe_http_url(emb.get("url"))
+        desc = _truncate_chars(emb.get("description"), 4096)
+        desc = desc.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+        color = _embed_color_hex(emb.get("color")) or "#FFC859"
+        esc_title = _escape_html(title)
+        if url:
+            safe_url = html.escape(html.unescape(url), quote=True)
+            title_html = f'<a href="{safe_url}" rel="noreferrer noopener">{esc_title}</a>'
+        else:
+            title_html = esc_title
+        desc_html = "<br>\n".join(_escape_html(line) for line in desc.split("\n"))
+        swatch = f'<span data-mx-color="{color}">■</span> '
+        colored_title = (
+            f'<a href="{html.escape(html.unescape(url), quote=True)}" '
+            f'rel="noreferrer noopener"><span data-mx-color="{color}">{esc_title}</span></a>'
+            if url else f'<span data-mx-color="{color}">{esc_title}</span>'
+        )
+        variants = [
+            (
+                "A: blockquote + color square + strong title",
+                f"<blockquote><p>{swatch}<strong>{title_html}</strong><br>\n"
+                f"{desc_html}</p></blockquote>",
+                f"{title}\n{desc}",
+            ),
+            (
+                "B: blockquote + color square + h3 title",
+                f"<blockquote><h3>{swatch}{title_html}</h3>"
+                f"<p>{desc_html}</p></blockquote>",
+                f"{title}\n{desc}",
+            ),
+            (
+                "C: blockquote + colored title text",
+                f"<blockquote><h3>{colored_title}</h3>"
+                f"<p>{desc_html}</p></blockquote>",
+                f"{title}\n{desc}",
+            ),
+        ]
+        d_md = render_embeds([emb], "markdown")
+        d_html = markdown_to_html(d_md)
+        variants.append((
+            "D: current per-line bar",
+            d_html,
+            strip_embed_markers(d_md),
+        ))
+        try:
+            prof_id, prof_dn, prof_av = await self._resolve_profile_for_message(row, data)
+        except Exception:
+            prof_id, prof_dn, prof_av = None, row.get("displayname") or row.get("name") or "webhook", ""
+        event_ids: List[str] = []
+        for label, card_html, card_plain in variants:
+            preview_html = f"<p><strong>Preview {label}</strong></p>{card_html}"
+            preview_plain = f"Preview {label}\n{card_plain}"
+            mec = TextMessageEventContent(
+                msgtype=msgtype,
+                body=preview_plain,
+                format=Format.HTML,
+                formatted_body=preview_html,
+            )
+            mec["com.beeper.per_message_profile"] = {
+                "id": prof_id,
+                "displayname": prof_dn,
+                "avatar_url": prof_av,
+                "has_fallback": False,
+            }
+            ev_id = await self.client.send_message(room, mec)
+            if ev_id:
+                event_ids.append(str(ev_id))
+        info = {
+            "event_id": event_ids[0] if event_ids else None,
+            "event_ids": event_ids,
+            "attachments": [],
+            "content": "preview cards sent",
+            "room_id": str(room),
+        }
+        return True, None, info
+
     async def _render_and_send(
         self, row: Dict[str, Any], data: Dict[str, Any]
     ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
@@ -2366,6 +2455,9 @@ class RoomWebhooksPlugin(Plugin):
                 f"allow_html_format is disabled; falling back to plaintext"
             )
             fmt = "plaintext"
+
+        if isinstance(data, dict) and data.get("_preview_cards") == "v1":
+            return await self._send_preview_cards(room, row, data, msgtype)
 
         raw_files = data.get("_files")
         files = [f for f in raw_files if isinstance(f, dict)] if isinstance(raw_files, list) else []

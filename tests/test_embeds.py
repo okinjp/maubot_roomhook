@@ -214,3 +214,37 @@ def test_embed_color_bar_is_validated_and_rendered_in_html():
 
     assert strip_embed_markers(None) == ""
     assert strip_embed_markers("") == ""
+
+
+def test_temporary_preview_cards_send_all_variants():
+    client = FakeClient()
+    p = make_plugin(client=client)
+
+    async def profile(row, data):
+        return ("id", "zabbix", "")
+
+    p._resolve_profile_for_message = profile
+    ok, err, info = asyncio.run(p._send_preview_cards(
+        "!room:hs",
+        make_row(),
+        {
+            "embeds": [{
+                "title": "Problem: メモリ使用率80%",
+                "url": "http://zabbix.lan/a?x=1&y=2",
+                "description": "line one\r\nline two",
+                "color": 16762969,
+            }],
+            "_preview_cards": "v1",
+        },
+        "m.notice",
+    ))
+    assert ok is True and err is None
+    assert len(client.sent) == 4
+    assert len(info["event_ids"]) == 4
+    htmls = [c.formatted_body for _, c in client.sent]
+    assert "Preview A:" in htmls[0]
+    assert "<blockquote>" in htmls[0] and "data-mx-color=\"#FFC859\"" in htmls[0]
+    assert "<h3>" in htmls[1]
+    assert "line one<br>" in htmls[1]
+    assert "Preview C:" in htmls[2]
+    assert "Preview D:" in htmls[3]
