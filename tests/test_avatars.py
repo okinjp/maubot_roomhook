@@ -157,6 +157,7 @@ def test_validate_avatar_url_rejects_dns_error_and_bad_urls(monkeypatch):
     assert run(p._validate_avatar_url("https://example.com:bad/a.png")) is False
     assert run(p._validate_avatar_url("https:///a.png")) is False
     assert run(p._validate_avatar_url("ftp://example.com/a.png")) is False
+    assert run(p._validate_avatar_url("https://[::1/a.png")) is False
 
 
 # ---- _get_cached_avatar / _store_cached_avatar ----
@@ -194,6 +195,13 @@ def test_store_cached_avatar_prunes_when_db_count_exceeds_limit(monkeypatch):
     deletes = [q for q, _ in db.executed if "DELETE FROM avatar_cache" in q]
     assert len(deletes) == 1
     assert db.executed[-1][1] == (10 - (8 - 500),)
+
+
+def test_store_cached_avatar_clears_memory_cache_when_full():
+    p = make_avatar_plugin(db=AvatarDB())
+    p._avatar_cache = {f"k{i}": "mxc://hs/x" for i in range(5000)}
+    run(p._store_cached_avatar("new", "mxc://hs/new"))
+    assert p._avatar_cache == {"new": "mxc://hs/new"}
 
 
 # ---- _resolve_avatar_url ----
@@ -257,6 +265,19 @@ def test_resolve_avatar_url_rejects_validation_failure():
     p._validate_avatar_url = deny
     assert run(p._resolve_avatar_url("https://example.com/a.png")) == ""
     assert http.calls == []
+
+
+def test_resolve_avatar_url_rechecks_cache_after_acquiring_lock():
+    p = make_avatar_plugin(http=AvatarHTTP(AvatarResponse()))
+    calls = {"n": 0}
+
+    async def fake_get(url_hash):  # noqa: ARG001
+        calls["n"] += 1
+        return None if calls["n"] == 1 else "mxc://hs/race"
+
+    p._get_cached_avatar = fake_get
+    assert run(p._resolve_avatar_url("https://example.com/a.png")) == "mxc://hs/race"
+    assert calls["n"] == 2
 
 
 @pytest.mark.parametrize(

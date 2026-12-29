@@ -305,6 +305,32 @@ def test_run_webhook_success_returns_204_and_delivers_parsed_data():
     assert seen == {"token": "tok", "data": {"message": "hi"}}
 
 
+def test_run_webhook_wait_accepts_list_value_and_handles_broken_query():
+    p = make_delivery_plugin()
+
+    async def deliver(token, data):
+        return True, None, {"event_id": "$e1", "room_id": ROOM, "content": "hi"}
+
+    p._deliver_by_token = deliver
+    resp = asyncio.run(
+        p._run_webhook(FakeRequest(query={"wait": ["true"]}), "tok")
+    )
+    assert resp.status == 200
+    assert json.loads(resp.text)["id"] == "$e1"
+
+    class BrokenQuery:
+        def get(self, key, default=None):
+            raise RuntimeError("query broken")
+
+        def __bool__(self):
+            return True
+
+    req = FakeRequest()
+    req.rel_url = SimpleNamespace(query=BrokenQuery())
+    resp = asyncio.run(p._run_webhook(req, "tok"))
+    assert resp.status == 204
+
+
 @pytest.mark.parametrize(
     "err,status",
     [
