@@ -267,3 +267,25 @@ def test_temporary_preview_cards_send_all_variants():
     ))
     assert ok is True and err is None
     assert len(client2.sent) == 2
+
+
+def test_temporary_preview_cards_branch_is_wired_in_render_and_send():
+    client = FakeClient()
+    p = make_plugin(client=client)
+
+    async def profile(row, data):
+        return ("id", "zabbix", "")
+
+    p._resolve_profile_for_message = profile
+    ok, err, info = asyncio.run(
+        p._render_and_send(
+            make_row(),
+            {
+                "_preview_cards": "v2",
+                "embeds": [{"title": "Problem: test", "color": 16762969}],
+            },
+        )
+    )
+    assert ok is True and err is None
+    assert len(client.sent) == 2
+    assert info["content"] == "preview cards sent"

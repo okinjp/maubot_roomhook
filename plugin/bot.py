@@ -2487,7 +2487,7 @@ class RoomWebhooksPlugin(Plugin):
             )
             fmt = "plaintext"
 
-        if isinstance(data, dict) and data.get("_preview_cards") == "v1":
+        if isinstance(data, dict) and data.get("_preview_cards") in ("v1", "v2"):
             return await self._send_preview_cards(room, row, data, msgtype)
 
         raw_files = data.get("_files")
