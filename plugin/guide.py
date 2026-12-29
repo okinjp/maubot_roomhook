@@ -23,8 +23,18 @@ def _set_help_lines() -> str:
     ])
 
 
-def render_help_markdown(base_url: str = "") -> str:
+def _bot_label(bot_id: str = "", with_markup: bool = True) -> str:
+    bid = (bot_id or "").strip()
+    if not bid:
+        return "ボット"
+    if with_markup:
+        return f"ボット（`{bid}`）"
+    return f"ボット（{bid}）"
+
+
+def render_help_markdown(base_url: str = "", bot_id: str = "") -> str:
     base = (base_url or "").rstrip("/")
+    bot_line = f"- ボット: `{bot_id.strip()}`\n" if (bot_id or "").strip() else ""
     return (
         "**Per-room webhooks — クイックガイド**\n\n"
         "1. `!webhook add <name> [parser]` — URLとトークンを表示（一度だけ）\n"
@@ -32,6 +42,7 @@ def render_help_markdown(base_url: str = "") -> str:
         "3. 外部サービスに表示されたURLを設定\n"
         "4. `!webhook show <name>` — URL確認（トークンなし）\n"
         "5. `!webhook rotate <name>` — トークン再発行 / `revoke` 停止 / `delete` 削除\n\n"
+        f"{bot_line}"
         "**対応形式**\n"
         "- Discord / Slack / GitHub / Jira / 汎用（`parser` で指定、既定は自動判定）\n"
         f"- Path URL: `{base}/<token>`\n"
@@ -44,13 +55,15 @@ def render_help_markdown(base_url: str = "") -> str:
     )
 
 
-def render_guide_markdown(base_url: str = "") -> str:
+def render_guide_markdown(base_url: str = "", bot_id: str = "") -> str:
     base = (base_url or "").rstrip("/")
+    bot_label = _bot_label(bot_id)
+    bot_plain = _bot_label(bot_id, with_markup=False)
     return f"""# Webhook 使い方
 
 ## クイックスタート
 
-1. ボットを対象ルームに招待
+1. {bot_label}を対象ルームに招待
 2. `!webhook add <名前> [parser]` でフックを作成（URLとトークンが一度だけ表示されます）
 3. `!webhook save <名前>` でトークン投稿を削除
 4. 外部サービスに、追加時に表示されたURLを設定
@@ -184,6 +197,10 @@ GitHub WebhookのPayload URLに `{base}/<token>` を設定し、Content-Typeを 
 ### Jira Cloud形式
 
 Jira Cloud Webhook URLに `{base}/<token>` を設定します。
+
+## 対象ボット
+
+- {bot_plain}
 
 ## セキュリティと注意
 

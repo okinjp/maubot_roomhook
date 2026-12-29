@@ -15,6 +15,8 @@ There are already maubot webhook plugins, but I could mainly find versions that 
 Webガイド: `https://<host>/webhook/roomhook/`  
 Markdown版: `https://<host>/webhook/roomhook/guide.md`
 
+ガイド内のボットIDは `guide_bot_id` で上書きできます（空欄時はインスタンスのMXIDを使用）。
+
 対応形式: Discord / Slack / GitHub / Jira / 汎用。
 `parser` は `auto|discord|slack|github|jira|generic` を指定できます（省略時は `auto`）。
 

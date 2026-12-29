@@ -1125,6 +1125,7 @@ class PluginConfig(BaseProxyConfig):
         h.copy("enable_path_token_route")
         h.copy("allow_query_token")
         h.copy("allow_html_format")
+        h.copy("guide_bot_id")
         h.copy("fetch_remote_media")
         h.copy("remote_media_max_bytes")
         h.copy("remote_media_max_width")
@@ -1571,12 +1572,22 @@ class RoomWebhooksPlugin(Plugin):
         lines.append(f"Change with `!webhook set {name} parser discord|slack|github|jira|generic|auto`")
         return "\n".join(lines)
 
+    def _guide_bot_id(self) -> str:
+        configured = self.config.get("guide_bot_id", "")
+        if isinstance(configured, str) and configured.strip():
+            return configured.strip()
+        return str(getattr(self.client, "mxid", "") or "").strip()
+
     @webhook.subcommand(name="help", help="Show help")
     async def webhook_help(self, evt: MessageEvent) -> None:
         if not await self._require_local_cmd(evt):
             return
         base = str(self.webapp_url or "").rstrip("/")
-        await self._notice(evt.room_id, render_help_markdown(base), markdown=True)
+        await self._notice(
+            evt.room_id,
+            render_help_markdown(base, self._guide_bot_id()),
+            markdown=True,
+        )
 
     # ---- web guide ----
 
@@ -1584,7 +1595,7 @@ class RoomWebhooksPlugin(Plugin):
     @web.get("/guide")
     async def handle_guide(self, req: Request) -> Response:
         base = str(self.webapp_url or "").rstrip("/")
-        inner = markdown_to_html(render_guide_markdown(base))
+        inner = markdown_to_html(render_guide_markdown(base, self._guide_bot_id()))
         page = (
             "<!doctype html>\n"
             "<html lang=\"ja\">\n"
@@ -1621,7 +1632,7 @@ class RoomWebhooksPlugin(Plugin):
         base = str(self.webapp_url or "").rstrip("/")
         return Response(
             status=200,
-            text=render_guide_markdown(base),
+            text=render_guide_markdown(base, self._guide_bot_id()),
             content_type="text/markdown",
         )
 

@@ -64,6 +64,7 @@ def test_plugin_config_copies_all_known_keys_from_base():
         "remote_media_max_height",
         "remote_media_display_max_width",
         "remote_media_display_max_height",
+        "guide_bot_id",
     ):
         assert key in cfg, key
     assert cfg["message_format"] == "markdown"

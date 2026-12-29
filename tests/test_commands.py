@@ -1044,3 +1044,4 @@ async def test_webhook_help_is_concise_quick_guide():
     assert "  - `type`: `m.text` | `m.notice`" in md
     assert "  - `raw`: `on` | `off`" in md
     assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`" in md
+    assert "- ボット: `@bot:hs`" in md

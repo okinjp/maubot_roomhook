@@ -15,7 +15,7 @@ def run(coro):
 
 
 def test_help_markdown_has_nested_setting_values_and_web_link():
-    md = render_help_markdown("https://hooks.example/")
+    md = render_help_markdown("https://hooks.example/", "@bot:hs")
     assert "Per-room webhooks — クイックガイド" in md
     assert "- `!webhook set <name> <key> <value>` — フック設定変更" in md
     assert "  - `fmt`: `markdown` | `html` | `plaintext`" in md
@@ -26,6 +26,7 @@ def test_help_markdown_has_nested_setting_values_and_web_link():
     assert "https://hooks.example/<token>" in md
     assert "https://hooks.example/" in md
     assert "https://hooks.example/guide.md" in md
+    assert "- ボット: `@bot:hs`" in md
 
     html = markdown_to_html(md)
     assert "<li><code>fmt</code>" in html
@@ -34,7 +35,7 @@ def test_help_markdown_has_nested_setting_values_and_web_link():
 
 
 def test_guide_markdown_contains_sections_endpoints_and_examples():
-    md = render_guide_markdown("https://hooks.example/")
+    md = render_guide_markdown("https://hooks.example/", "@bot:hs")
     for heading in (
         "# Webhook 使い方",
         "## クイックスタート",
@@ -65,6 +66,7 @@ def test_guide_markdown_contains_sections_endpoints_and_examples():
 def test_web_guide_routes_html_and_markdown():
     p = make_plugin()
     p.webapp_url = "https://hooks.example/"
+    p.client.mxid = "@bot:hs"
 
     async def main():
         app = web.Application()
@@ -106,4 +108,20 @@ def test_web_guide_routes_html_and_markdown():
 
     assert md_status == 200
     assert md_ct.startswith("text/markdown")
-    assert md_text == render_guide_markdown("https://hooks.example/")
+    assert md_text == render_guide_markdown("https://hooks.example/", "@bot:hs")
+
+
+def test_guide_bot_id_can_be_overridden_from_config_and_falls_back_to_client():
+    p = make_plugin()
+    p.client.mxid = "@client:hs"
+    assert p._guide_bot_id() == "@client:hs"
+    p.config["guide_bot_id"] = " @configured:hs "
+    assert p._guide_bot_id() == "@configured:hs"
+    p.config["guide_bot_id"] = ""
+    p.client.mxid = ""
+    assert p._guide_bot_id() == ""
+    assert "ボット（``）" not in render_guide_markdown("https://hooks.example/", "")
+    assert "ボットを対象ルームに招待" in render_guide_markdown("https://hooks.example/", "")
+    assert "ボット（`@configured:hs`）" in render_guide_markdown(
+        "https://hooks.example/", "@configured:hs"
+    )
