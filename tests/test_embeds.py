@@ -237,3 +237,20 @@ def test_embed_title_without_space_colors_entire_first_word():
     html = render_embeds([{"title": "OnlyWord", "color": 0x112233}], "html")
     assert '<span data-mx-color="#112233">OnlyWord</span>' in html
     assert '■</span>' in html
+
+
+def test_inline_field_with_multiline_list_is_not_grouped_inline():
+    emb = {
+        "title": "T",
+        "fields": [
+            {"name": "A", "value": "1", "inline": True},
+            {"name": "List", "value": "- one\n- two", "inline": True},
+            {"name": "B", "value": "2", "inline": True},
+        ],
+    }
+    md = render_embeds([emb], "markdown")
+    assert "**A**: 1" in md
+    assert "**B**: 2" in md
+    assert "**List**\n- one\n- two" in md
+    html = markdown_to_html(md)
+    assert "<li>one</li>" in html and "<li>two</li>" in html

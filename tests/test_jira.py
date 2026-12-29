@@ -254,9 +254,9 @@ def test_jira_issue_updated_fields_changes_url_and_color():
         "Priority": "High",
         "Assignee": "Bob",
         "Reporter": "Carol",
-        "Labels": "backend, urgent",
-        "Components": "auth",
-        "Fix Versions": "1.2",
+        "Labels": "- backend\n- urgent",
+        "Components": "- auth",
+        "Fix Versions": "- 1.2",
         "Resolution": "Fixed",
         "Parent": "PROJ-1",
     }
@@ -364,6 +364,8 @@ def test_jira_delivery_escapes_content_and_clickable_links():
     assert '<span data-mx-color="#3498DB">■</span>' in html
     assert 'href="https://jira.example.com/browse/PROJ-123"' in html
     assert "2026-12-29 02:40 UTC" in html
+    assert "<li>backend</li>" in html and "<li>urgent</li>" in html
+    assert "<li>auth</li>" in html
 
 
 def test_jira_auto_detection_and_generic_override():

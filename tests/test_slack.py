@@ -136,7 +136,11 @@ def test_slack_blocks_to_parts_order_and_properties():
     assert msg.source == "slack"
     assert isinstance(msg.parts[0], TextPart) and msg.parts[0].text == "### Deploy \\[prod\\]"
     assert msg.parts[1].text == "**Build** ok"
-    assert "\\*literal\\*" in msg.parts[2].text
+    assert "- **Env**: prod" in msg.parts[2].text
+    assert "- \\*literal\\*" in msg.parts[2].text
+    rendered_parts = make_plugin()._render_parts(msg.parts, "html")
+    assert "<li><strong>Env</strong>: prod</li>" in rendered_parts
+    assert "<li>*literal*</li>" in rendered_parts
     assert isinstance(msg.parts[3], TextPart) and msg.parts[3].text.startswith("-# Context")
     assert isinstance(msg.parts[4], ImagePart)
     assert isinstance(msg.parts[5], DividerPart)

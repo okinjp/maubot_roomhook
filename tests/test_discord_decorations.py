@@ -218,7 +218,8 @@ def test_components_v2_delivery_renders_in_order_and_color():
     assert "https://example.com/m2.png" in html
     assert "<hr>" in html
     assert "📎 doc.pdf" in html
-    assert "<strong>Menu</strong>: More A, More B" in html
+    assert "<strong>Menu</strong></p><ul>\n<li>More A</li>\n<li>More B</li>\n</ul>" in html
+    assert "<li>More A</li>" in html
 
 
 def test_poll_static_card_and_detection():

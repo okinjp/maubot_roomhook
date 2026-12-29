@@ -18,6 +18,7 @@ from .payloads import (
     _one_line,
     _safe_url,
     _truncate,
+    format_bullet_list,
 )
 
 ADF_MAX_DEPTH = 32
@@ -369,7 +370,7 @@ def _jira_field_text(fields: Dict[str, Any]) -> List[Dict[str, Any]]:
         text = ""
         if isinstance(value, list):
             vals = [v for v in value if isinstance(v, str) and v]
-            text = ", ".join(vals)
+            text = format_bullet_list(vals)
         elif isinstance(value, dict):
             text = _obj_name(value)
         else:
@@ -383,13 +384,13 @@ def _jira_field_text(fields: Dict[str, Any]) -> List[Dict[str, Any]]:
     add("Priority", fields.get("priority"))
     add("Assignee", fields.get("assignee"))
     add("Reporter", fields.get("reporter"))
-    add("Labels", fields.get("labels"))
+    add("Labels", fields.get("labels"), inline=False)
     components = fields.get("components")
     if isinstance(components, list):
-        add("Components", [c.get("name") for c in components if isinstance(c, dict) and c.get("name")])
+        add("Components", [c.get("name") for c in components if isinstance(c, dict) and c.get("name")], inline=False)
     versions = fields.get("fixVersions")
     if isinstance(versions, list):
-        add("Fix Versions", [v.get("name") for v in versions if isinstance(v, dict) and v.get("name")])
+        add("Fix Versions", [v.get("name") for v in versions if isinstance(v, dict) and v.get("name")], inline=False)
     add("Resolution", fields.get("resolution"))
     parent = fields.get("parent")
     if isinstance(parent, dict):

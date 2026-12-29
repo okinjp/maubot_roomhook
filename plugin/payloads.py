@@ -265,6 +265,19 @@ def _author(user: Any) -> Optional[Dict[str, Any]]:
     return author
 
 
+def format_bullet_list(items: Any, *, limit: int = 0) -> str:
+    """Format a list of strings as a Markdown bullet list."""
+    if not isinstance(items, list):
+        return ""
+    out: List[str] = []
+    seq = items[:limit] if limit and limit > 0 else items
+    for item in seq:
+        text = "" if item is None else str(item).strip()
+        if text:
+            out.append(f"- {text}")
+    return "\n".join(out)
+
+
 def _add_field(fields: List[Dict[str, Any]], name: str, value: Any,
                inline: bool = True) -> None:
     if value is None:
@@ -306,7 +319,7 @@ def _pr_links(items: Any) -> str:
             url = item.get("html_url")
             if num is not None:
                 links.append(_link(f"#{num}", url))
-    return "\n".join(f"- {link}" for link in links)
+    return format_bullet_list(links)
 
 
 def _github_color(action: Optional[str] = None, *, conclusion: Optional[str] = None,
@@ -437,7 +450,7 @@ def _github_card(event: str, data: Dict[str, Any]) -> Card:
                 if isinstance(label, dict) and label.get("name"):
                     names.append(_md_escape(_one_line(label.get("name"), 50)))
             if names:
-                _add_field(fields, "Labels", "\n".join(f"- {n}" for n in names), inline=False)
+                _add_field(fields, "Labels", format_bullet_list(names), inline=False)
         body = _truncate(pr.get("body"), 1200) or None
         color = _github_color(action, merged=merged)
         return Card(title=title, title_url=title_url, description=body or "",
@@ -462,7 +475,7 @@ def _github_card(event: str, data: Dict[str, Any]) -> Card:
         if isinstance(labels, list) and labels:
             names = [_md_escape(_one_line(x.get("name"), 50)) for x in labels[:10] if isinstance(x, dict) and x.get("name")]
             if names:
-                _add_field(fields, "Labels", "\n".join(f"- {n}" for n in names), inline=False)
+                _add_field(fields, "Labels", format_bullet_list(names), inline=False)
         body = _truncate(issue.get("body"), 1200) or None
         color = _github_color(action)
         return Card(title=title, title_url=title_url, description=body or "",

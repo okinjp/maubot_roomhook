@@ -21,6 +21,7 @@ from .payloads import (
     _one_line,
     _safe_url,
     _truncate,
+    format_bullet_list,
 )
 
 SLACK_COLORS = {
@@ -358,7 +359,7 @@ def _blocks_to_parts(blocks: Any) -> List[Any]:
                 ftexts = [_text_obj(f) for f in fields]
                 ftexts = [f for f in ftexts if f]
                 if ftexts:
-                    parts.append(TextPart(text="\n".join(ftexts)))
+                    parts.append(TextPart(text=format_bullet_list(ftexts)))
             accessory = block.get("accessory")
             if isinstance(accessory, dict):
                 atype = str(accessory.get("type") or "").lower()

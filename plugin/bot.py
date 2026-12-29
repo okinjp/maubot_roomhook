@@ -25,7 +25,7 @@ from .migrations import upgrade_table
 from .payloads import (
     Action, ActionsPart, Card, CardPart, ContainerPart, DividerPart,
     ImagePart, NormalizedMessage, PollPart, TextPart, adapt_github,
-    resolve_parser,
+    format_bullet_list, resolve_parser,
 )
 from .discord_adapter import adapt_discord
 from .slack_adapter import adapt_slack
@@ -954,7 +954,7 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
                 if fname and fval:
                     if plain:
                         lines.append(f"{fname}: {fval}")
-                    elif field.get("inline"):
+                    elif field.get("inline") and "\n" not in fval:
                         pending_inline.append(f"**{escape_md(fname)}**: {fval}")
                     else:
                         _flush_inline()
@@ -1060,11 +1060,14 @@ def render_components(components: Any, fmt: str = "markdown") -> str:
             return
         if plain:
             head = placeholder or "Select"
-            lines.append(f"{head}: {', '.join(labels)}" if labels else head)
+            lines.append(head)
+            if labels:
+                lines.append(format_bullet_list(labels))
         else:
             head = escape_md(placeholder) if placeholder else "Select"
-            tail = ", ".join(escape_md(x) for x in labels)
-            lines.append(f"**{head}**" + (f": {tail}" if tail else ""))
+            lines.append(f"**{head}**")
+            if labels:
+                lines.append(format_bullet_list([escape_md(x) for x in labels]))
 
     for comp in components:
         if not isinstance(comp, dict):
@@ -3218,7 +3221,7 @@ class RoomWebhooksPlugin(Plugin):
                 meta.append("Multiple choice: yes" if part.multiselect else "Single choice")
                 card = Card(
                     title=f"Poll: {part.question}" if part.question else "Poll",
-                    description="\n".join(f"- {a}" for a in part.answers),
+                    description=format_bullet_list(part.answers),
                     color=0x3498DB,
                     footer={"text": " • ".join(meta)} if meta else None,
                 )

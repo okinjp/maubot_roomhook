@@ -211,13 +211,13 @@ def test_components_top_level_buttons_selects_and_text_display():
     md = render_components(components, "markdown")
     assert "[Open](https://e.test)" in md
     assert "[Disabled] (disabled)" in md
-    assert "**Pick**: A" in md
+    assert "**Pick**" in md and "- A" in md
     assert "Text display" in md
 
     plain = render_components(components, "plaintext")
     assert "Open (https://e.test)" in plain
     assert "Disabled (disabled)" in plain
-    assert "Pick: A" in plain
+    assert "Pick" in plain and "- A" in plain
     assert "**" not in plain
 
 
@@ -241,11 +241,11 @@ def test_components_selects_placeholder_only_options_only_and_plaintext():
     assert render_components([placeholder_only], "plaintext") == "Choose"
 
     options_only = {"type": 3, "options": [{"label": "One"}, {"label": "Two"}]}
-    assert render_components([options_only], "markdown") == "**Select**: One, Two"
-    assert render_components([options_only], "plaintext") == "Select: One, Two"
+    assert render_components([options_only], "markdown") == "**Select**\n- One\n- Two"
+    assert render_components([options_only], "plaintext") == "Select\n- One\n- Two"
 
     weird_options = {"type": 3, "placeholder": "X", "options": ["bad", {"label": None}, {"label": "Ok"}]}
-    assert render_components([weird_options], "plaintext") == "X: Ok"
+    assert render_components([weird_options], "plaintext") == "X\n- Ok"
     assert render_components([{"type": 3, "options": [{"label": " "}]}], "markdown") == ""
 
 
@@ -261,7 +261,7 @@ def test_components_group_with_mixed_children():
     }]
     md = render_components(components, "markdown")
     assert "[Btn]" in md
-    assert "**Dropdown**: Opt" in md
+    assert "**Dropdown**" in md and "- Opt" in md
 
 
 # ---- multipart edge cases ----
