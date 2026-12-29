@@ -76,6 +76,21 @@ def test_markdown_hr_heading_and_lists_close_open_scopes():
     assert "<h2>Next</h2>" in out
 
 
+def test_markdown_preserves_line_breaks_after_block_elements():
+    out = markdown_to_html("### Title\nline one\nline two")
+    assert "<h3>Title</h3>" in out
+    assert "line one<br>line two" in out
+
+    out2 = markdown_to_html("plain one\nplain two")
+    assert out2 == "<p>plain one<br>plain two</p>"
+
+
+def test_markdown_single_line_fenced_code_block():
+    out = markdown_to_html("```\ncode\n```")
+    assert "<pre><code>code" in out
+    assert "</code></pre>" in out
+
+
 def test_markdown_code_inline_emphasis_and_links():
     out = markdown_to_html("**b** *i* ~~s~~ `c` [x](https://e.test) https://bare.test")
     assert "<strong>b</strong>" in out

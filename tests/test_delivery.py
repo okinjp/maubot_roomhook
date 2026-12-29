@@ -108,7 +108,7 @@ def test_title_prefix_for_markdown_and_plaintext_payloads():
     )
     assert ok is True
     assert plain_client.sent[0][1].body == "Release\nv1"
-    assert "<p>Release\nv1</p>" == plain_client.sent[0][1].formatted_body
+    assert "<p>Release<br>v1</p>" == plain_client.sent[0][1].formatted_body
 
 
 def test_empty_payload_is_dumped_as_raw_json():

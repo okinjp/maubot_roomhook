@@ -178,7 +178,39 @@ def test_zabbix_embed_payload_with_crlf_and_http_link():
     assert "Data received" not in content.body
     assert "Data received" not in content.formatted_body
     assert "### [Problem: メモリ使用率80%]" in content.body
+    assert "<!--" not in content.body
     assert "triggerid=33319&amp;eventid=602620" in content.formatted_body
+    assert 'data-mx-color="#FFC859">▌</span>' in content.formatted_body
+    assert "Problem started at 16:48:48 on 2026.12.28" in content.formatted_body
+    assert "Problem name: メモリ使用率80%<br>" in content.formatted_body
     assert "Host: yojo-art-dev" in content.formatted_body
     assert "Original problem ID: 602620" in content.formatted_body
     assert "16762969" not in content.formatted_body
+
+
+def test_embed_color_bar_is_validated_and_rendered_in_html():
+    from plugin.bot import markdown_to_html, render_embeds
+
+    html = render_embeds([{
+        "title": "Alert",
+        "color": 0x2ECC71,
+        "description": "line one\nline two",
+    }], "html")
+    assert 'data-mx-color="#2ECC71"' in html
+    assert "line one<br>" in html
+
+    for invalid in (None, True, -1, 0x1000000, "red", "", "#GGGGGG", []):
+        html = render_embeds([{"title": "No bar", "color": invalid}], "html")
+        assert "data-mx-color" not in html, invalid
+
+    html_hex = render_embeds([{"title": "Hex", "color": "#2ecc71"}], "html")
+    assert 'data-mx-color="#2ECC71"' in html_hex
+
+    plain = render_embeds([{"title": "Plain", "color": 0xFFC859}], "plaintext")
+    assert "<!--" not in plain
+    assert "data-mx-color" not in plain
+
+    from plugin.bot import strip_embed_markers
+
+    assert strip_embed_markers(None) == ""
+    assert strip_embed_markers("") == ""

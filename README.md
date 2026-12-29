@@ -75,7 +75,7 @@ generic message fields:
 
 - `content` is rendered as Markdown, and `embeds` are rendered into the same
   message (title, description, fields, author, footer, timestamp, image,
-  thumbnail and video links; colors and other visual-only fields are ignored).
+  thumbnail and video links; `color` is shown as a colored vertical bar).
 - `components` are rendered statically: link buttons become links, while
   non-link buttons and select menus are shown as text. Interaction callbacks are
   not supported.

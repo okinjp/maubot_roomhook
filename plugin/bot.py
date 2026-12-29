@@ -333,6 +333,42 @@ MD_BLOCK_TAGS = ("<pre", "<ul", "<ol", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6",
 def _escape_html(s: str) -> str:
     return html.escape(s, quote=False)
 
+EMBED_BAR_START_RE = re.compile(r"^<!--\s*mx-embed-bar:(#[0-9A-Fa-f]{6})\s*-->$")
+EMBED_BAR_END_RE = re.compile(r"^<!--\s*/mx-embed-bar\s*-->$")
+EMBED_BAR_MARKER_LINE_RE = re.compile(
+    r"^\s*<!--\s*(?:mx-embed-bar:#[0-9A-Fa-f]{6}|/mx-embed-bar)\s*-->\s*$"
+)
+
+
+def _embed_color_hex(color: Any) -> Optional[str]:
+    if isinstance(color, bool) or color is None:
+        return None
+    if isinstance(color, int):
+        value = color
+    elif isinstance(color, str):
+        raw = color.strip()
+        if re.fullmatch(r"#[0-9A-Fa-f]{6}", raw):
+            return raw.upper()
+        try:
+            value = int(raw, 10)
+        except ValueError:
+            return None
+    else:
+        return None
+    if value < 0 or value > 0xFFFFFF:
+        return None
+    return f"#{value:06X}"
+
+
+def strip_embed_markers(text: str) -> str:
+    if not text:
+        return "" if text is None else str(text)
+    return "\n".join(
+        line for line in str(text).split("\n")
+        if not EMBED_BAR_MARKER_LINE_RE.match(line)
+    )
+
+
 def markdown_to_html(md: str) -> str:
     """
     Minimal and safe Markdown → HTML converter.
@@ -343,17 +379,32 @@ def markdown_to_html(md: str) -> str:
       - Emphasis: **bold**, *italic*, ~~strike~~
       - Links: [label](url) (http/https/mailto only)
       - Autolink bare URLs: https://example.com → <a href="...">...</a>
-      - Lists: unordered (-, *) and ordered (1.)
+      - Lists: unordered (-, *), ordered (1.)
       - Blockquotes: lines starting with ">"
       - Horizontal rules: lines of --- or *** or ___
-      - Paragraphs: double newlines split paragraphs, single newline → <br>
+      - Paragraphs: blank lines split paragraphs, single newlines → <br>
     Notes:
       - HTML is escaped first to avoid injection; only specific tags are emitted.
       - This is intentionally minimal; it does not support tables, nested lists, or advanced Markdown extensions.
     """
     if md is None:
         return ""
-    text = str(md).replace("\r\n", "\n")
+    text = str(md).replace("\r\n", "\n").replace("\r", "\n")
+
+    # Embed color-bar markers are generated internally by render_embeds().
+    # Hide them from HTML escaping/inline passes and handle them line-wise.
+    def _hide_embed_marker(m):
+        marker = m.group(0).strip()
+        m_start = EMBED_BAR_START_RE.match(marker)
+        if m_start:
+            return f"\x00MXEMBEDSTART{m_start.group(1)}\x00"
+        return "\x00MXEMBEDEND\x00"
+
+    text = re.sub(
+        r"(?m)^[ \t]*<!--\s*(?:mx-embed-bar:#[0-9A-Fa-f]{6}|/mx-embed-bar)\s*-->[ \t]*$",
+        _hide_embed_marker,
+        text,
+    )
 
     # Discord tokens and multi-line blockquotes (>>>) are rewritten before
     # HTML escaping, so the generic escaping/link logic still protects them.
@@ -429,127 +480,163 @@ def markdown_to_html(md: str) -> str:
     # link pass (whose label starts right after `>`) are not linked twice;
     # literal `>` from the source text was escaped to &gt; in step 1.
     text = re.sub(
-        r"(?<![\"'=>])\bhttps?://[^\s<>()]+",
+        r"(?<![\"=>])\bhttps?://[^\s<>()]+",
         _autolink_repl,
         text,
         flags=re.IGNORECASE,
     )
 
-    # 7) Line-wise processing for headings, lists, blockquotes, and hr
+    # 7) Line-wise processing for headings, lists, blockquotes, and hr.
+    #    Plain lines are grouped into paragraphs with explicit <br> between
+    #    lines so newlines survive in formatted_body.
     lines = text.split("\n")
-    html_lines = []
-    in_ul = False
-    in_ol = False
-    in_bq = False  # blockquote
+    blocks: List[str] = []
+    plain_lines: List[str] = []
+    list_kind: Optional[str] = None
+    list_items: List[str] = []
+    bq_lines: List[str] = []
+    pre_lines: List[str] = []
+    in_pre = False
+    card_color: Optional[str] = None
 
-    def _close_lists():
-        nonlocal in_ul, in_ol
-        if in_ul:
-            html_lines.append("</ul>")
-            in_ul = False
-        if in_ol:
-            html_lines.append("</ol>")
-            in_ol = False
+    def bar_prefix() -> str:
+        if not card_color:
+            return ""
+        return f'<span data-mx-color="{card_color}">▌</span> '
 
-    def _close_blockquote():
-        nonlocal in_bq
-        if in_bq:
-            html_lines.append("</blockquote>")
-            in_bq = False
+    def flush_plain() -> None:
+        nonlocal plain_lines
+        if plain_lines:
+            blocks.append("<p>" + "<br>".join(plain_lines) + "</p>")
+            plain_lines = []
+
+    def flush_list() -> None:
+        nonlocal list_kind, list_items
+        if list_kind is not None:
+            blocks.append(
+                f"<{list_kind}>\n" + "\n".join(list_items) + f"\n</{list_kind}>"
+            )
+            list_kind = None
+            list_items = []
+
+    def flush_bq() -> None:
+        nonlocal bq_lines
+        if bq_lines:
+            blocks.append(
+                "<blockquote>\n" + "<br>".join(bq_lines) + "\n</blockquote>"
+            )
+            bq_lines = []
 
     for ln in lines:
         stripped = ln.strip()
 
+        if in_pre:
+            pre_lines.append(ln)
+            if "</pre>" in ln:
+                blocks.append("\n".join(pre_lines))
+                pre_lines = []
+                in_pre = False
+            continue
+
+        m_marker = re.match(r"^\x00MXEMBEDSTART(#[0-9A-Fa-f]{6})\x00$", stripped)
+        if m_marker:
+            flush_plain()
+            flush_list()
+            flush_bq()
+            card_color = m_marker.group(1)
+            continue
+        if stripped == "\x00MXEMBEDEND\x00":
+            flush_plain()
+            flush_list()
+            flush_bq()
+            card_color = None
+            continue
+
+        if not stripped:
+            flush_plain()
+            flush_list()
+            flush_bq()
+            continue
+
+        if "<pre" in stripped:
+            flush_plain()
+            flush_list()
+            flush_bq()
+            if "</pre>" in stripped:
+                blocks.append(ln)
+            else:
+                pre_lines = [ln]
+                in_pre = True
+            continue
+
         # Horizontal rule
         if re.match(r"^(\*\s*\*\s*\*|-{3,}|_{3,})\s*$", stripped):
-            _close_lists()
-            _close_blockquote()
-            html_lines.append("<hr>")
+            flush_plain()
+            flush_list()
+            flush_bq()
+            blocks.append("<hr>")
             continue
 
         # Headings: ^#{1..6} <space> text
         m_h = re.match(r"^\s*(#{1,6})\s+(.+?)\s*$", ln)
         if m_h:
-            _close_lists()
-            _close_blockquote()
+            flush_plain()
+            flush_list()
+            flush_bq()
             level = len(m_h.group(1))
-            title = m_h.group(2)
-            html_lines.append(f"<h{level}>{title}</h{level}>")
+            blocks.append(f"<h{level}>{bar_prefix()}{m_h.group(2)}</h{level}>")
             continue
 
         # Blockquote line: leading ">" (escaped to &gt; in step 1)
         m_bq = re.match(r"^\s*(?:>|&gt;)\s?(.*)$", ln)
         if m_bq:
-            _close_lists()
-            if not in_bq:
-                html_lines.append("<blockquote>")
-                in_bq = True
-            # Keep line content as-is; paragraph handling will come later
-            html_lines.append(m_bq.group(1))
+            flush_plain()
+            flush_list()
+            bq_lines.append(bar_prefix() + m_bq.group(1))
             continue
 
         # Discord subtext: -# text
         m_sub = re.match(r"^\s*-#\s+(.*)$", ln)
         if m_sub:
-            _close_lists()
-            _close_blockquote()
-            html_lines.append(f"<small>{m_sub.group(1)}</small>")
+            flush_plain()
+            flush_list()
+            flush_bq()
+            blocks.append(f"<small>{bar_prefix()}{m_sub.group(1)}</small>")
             continue
 
         # Ordered list: "1. item"
         m_ol = re.match(r"^\s*\d+\.\s+(.*)$", ln)
         if m_ol:
-            _close_blockquote()
-            if in_ul:
-                html_lines.append("</ul>")
-                in_ul = False
-            if not in_ol:
-                html_lines.append("<ol>")
-                in_ol = True
-            html_lines.append(f"<li>{m_ol.group(1)}</li>")
+            flush_plain()
+            flush_bq()
+            if list_kind != "ol":
+                flush_list()
+                list_kind = "ol"
+            list_items.append(f"<li>{bar_prefix()}{m_ol.group(1)}</li>")
             continue
 
         # Unordered list: "- item" or "* item"
         m_ul = re.match(r"^\s*[-*]\s+(.*)$", ln)
         if m_ul:
-            _close_blockquote()
-            if in_ol:
-                html_lines.append("</ol>")
-                in_ol = False
-            if not in_ul:
-                html_lines.append("<ul>")
-                in_ul = True
-            html_lines.append(f"<li>{m_ul.group(1)}</li>")
+            flush_plain()
+            flush_bq()
+            if list_kind != "ul":
+                flush_list()
+                list_kind = "ul"
+            list_items.append(f"<li>{bar_prefix()}{m_ul.group(1)}</li>")
             continue
 
         # Plain line
-        _close_lists()
-        # If we were in a blockquote and hit a non-">" line, close it before continuing
-        _close_blockquote()
-        html_lines.append(ln)
+        flush_list()
+        flush_bq()
+        plain_lines.append(bar_prefix() + ln)
 
-    # Close any open constructs
-    _close_lists()
-    _close_blockquote()
-
-    text = "\n".join(html_lines)
-
-    # 8) Paragraph splitting: wrap non-block sections in <p>, preserve single-line breaks as <br>
-    parts = re.split(r"\n{2,}", text)
-    out = []
-    for part in parts:
-        part = part.strip()
-        if not part:
-            continue
-        # If this chunk already starts with a block-level tag, keep as-is
-        if any(part.lower().startswith(tag) for tag in MD_BLOCK_TAGS):
-            out.append(part)
-        else:
-            # No backslash inside the f-string expression → works on Python < 3.12 too.
-            part_br = part.replace("\n", "<br>")
-            out.append(f"<p>{part_br}</p>")
-
-    return "".join(out)
+    flush_plain()
+    flush_list()
+    flush_bq()
+    if pre_lines:
+        blocks.append("\n".join(pre_lines))
+    return "".join(blocks)
 
 
 # ---- Discord embeds / components rendering ----
@@ -660,7 +747,16 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
             lines.append(joined if plain else f"*{joined}*")
 
         if lines:
-            blocks.append("\n".join(lines))
+            block = "\n".join(lines)
+            if fmt != "plaintext":
+                color = _embed_color_hex(emb.get("color"))
+                if color:
+                    block = (
+                        f"<!-- mx-embed-bar:{color} -->\n"
+                        f"{block}\n"
+                        "<!-- /mx-embed-bar -->"
+                    )
+            blocks.append(block)
     md = "\n\n---\n\n".join(blocks)
     if fmt == "html":
         return markdown_to_html(md)
@@ -2213,24 +2309,27 @@ class RoomWebhooksPlugin(Plugin):
 
         if fmt == "markdown":
             inner = markdown_to_html(str(content))
+            plain_content = strip_embed_markers(str(content))
             if prefix_enabled:
                 html_body = self._wrap_html_with_prefix(
                     inner, self._make_prefix_html(displayname), inject_into_p=True
                 )
-                plain = f"{displayname}: {str(content)}"
+                plain = f"{displayname}: {plain_content}"
             else:
                 html_body = inner
-                plain = str(content)
+                plain = plain_content
             return plain, html_body
 
         # plaintext
-        esc = html.escape(str(content))
+        plain_content = str(content)
+        esc = html.escape(plain_content)
+        html_esc = esc.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
         if prefix_enabled:
-            html_body = f"<p>{self._make_prefix_html(displayname)}{esc}</p>"
-            plain = f"{displayname}: {str(content)}"
+            html_body = f"<p>{self._make_prefix_html(displayname)}{html_esc}</p>"
+            plain = f"{displayname}: {plain_content}"
         else:
-            html_body = f"<p>{esc}</p>"
-            plain = str(content)
+            html_body = f"<p>{html_esc}</p>"
+            plain = plain_content
         return plain, html_body
 
 
