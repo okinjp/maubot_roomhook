@@ -151,3 +151,34 @@ def test_embeds_in_html_format_escape_untrusted_html():
     assert "<script>" not in content.formatted_body
     assert "&lt;script&gt;" in content.formatted_body
     assert "&lt;b&gt;Title&lt;/b&gt;" in content.formatted_body
+
+
+def test_zabbix_embed_payload_with_crlf_and_http_link():
+    client = FakeClient()
+    p = make_plugin(client=client)
+    data = {
+        "embeds": [{
+            "color": 16762969,
+            "url": "http://zabbix.lan/tr_events.php?triggerid=33319&eventid=602620",
+            "title": "Problem: メモリ使用率80%",
+            "description": (
+                "Problem started at 16:48:48 on 2026.12.28\r\n"
+                "Problem name: メモリ使用率80%\r\n"
+                "Host: yojo-art-dev\r\n"
+                "Severity: Warning\r\n"
+                "Operational data: 69.45 %\r\n"
+                "Original problem ID: 602620\r\n"
+            ),
+        }]
+    }
+    ok, err = deliver(p, data)[:2]
+    assert ok and err is None
+    assert len(client.sent) == 1
+    content = client.sent[0][1]
+    assert "Data received" not in content.body
+    assert "Data received" not in content.formatted_body
+    assert "### [Problem: メモリ使用率80%]" in content.body
+    assert "triggerid=33319&amp;eventid=602620" in content.formatted_body
+    assert "Host: yojo-art-dev" in content.formatted_body
+    assert "Original problem ID: 602620" in content.formatted_body
+    assert "16762969" not in content.formatted_body
