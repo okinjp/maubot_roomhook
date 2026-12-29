@@ -573,6 +573,87 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
     return md
 
 
+def render_components(components: Any, fmt: str = "markdown") -> str:
+    """Statically render Discord webhook components (buttons/selects)."""
+    if not isinstance(components, list):
+        return ""
+    plain = fmt == "plaintext"
+    lines: List[str] = []
+
+    def add_button(btn: Any) -> None:
+        if not isinstance(btn, dict):
+            return
+        label = _single_line(_truncate_chars(btn.get("label"), 80))
+        url = _safe_http_url(btn.get("url"))
+        if btn.get("style") == 5 and url:
+            text = label or url
+            if plain:
+                lines.append(text if text == url else f"{text} ({url})")
+            else:
+                lines.append(f"[{escape_md(text)}]({url})")
+            return
+        if not label:
+            emoji = btn.get("emoji")
+            if isinstance(emoji, dict):
+                label = _single_line(_truncate_chars(emoji.get("name"), 80))
+        if not label:
+            return
+        suffix = " (disabled)" if btn.get("disabled") else ""
+        lines.append(f"{label}{suffix}" if plain else f"[{escape_md(label)}]{suffix}")
+
+    def add_select(comp: Any) -> None:
+        if not isinstance(comp, dict):
+            return
+        placeholder = _single_line(_truncate_chars(comp.get("placeholder"), 150))
+        options = comp.get("options")
+        labels: List[str] = []
+        if isinstance(options, list):
+            for opt in options:
+                if isinstance(opt, dict):
+                    ol = _single_line(_truncate_chars(opt.get("label"), 100))
+                    if ol:
+                        labels.append(ol)
+        if not placeholder and not labels:
+            return
+        if plain:
+            head = placeholder or "Select"
+            lines.append(f"{head}: {', '.join(labels)}" if labels else head)
+        else:
+            head = escape_md(placeholder) if placeholder else "Select"
+            tail = ", ".join(escape_md(x) for x in labels)
+            lines.append(f"**{head}**" + (f": {tail}" if tail else ""))
+
+    for comp in components:
+        if not isinstance(comp, dict):
+            continue
+        ctype = comp.get("type")
+        if ctype == 1:
+            children = comp.get("components")
+            if isinstance(children, list):
+                for child in children:
+                    if not isinstance(child, dict):
+                        continue
+                    cchild = child.get("type")
+                    if cchild == 2:
+                        add_button(child)
+                    elif cchild in (3, 5, 6, 7, 8):
+                        add_select(child)
+        elif ctype == 2:
+            add_button(comp)
+        elif ctype in (3, 5, 6, 7, 8):
+            add_select(comp)
+        elif ctype == 10:
+            # Components v2 text display
+            content = _truncate_chars(comp.get("content"), 4000).strip()
+            if content:
+                lines.append(content)
+
+    md = "\n".join(lines)
+    if fmt == "html":
+        return markdown_to_html(md)
+    return md
+
+
 # ---------------- config ----------------
 
 class PluginConfig(BaseProxyConfig):
@@ -2076,6 +2157,9 @@ class RoomWebhooksPlugin(Plugin):
             parts.append(text_out)
         if embeds_text:
             parts.append(embeds_text)
+        components_text = render_components(data.get("components"), fmt)
+        if components_text:
+            parts.append(components_text)
         if parts:
             combined = "\n\n".join(parts)
             for chunk in self._capped_chunks(combined):
