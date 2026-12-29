@@ -1,0 +1,60 @@
+Uptime Kuma 死活監視設定例: Webhook Bot Health (HTTP(s) - Json Query)
+====================================================================
+
+Monitor Type: HTTP(s) - Json Query
+Friendly Name: Webhook Bot Health
+URL: https://matrix.fediu.casa/webhook/roomhook/health
+Heartbeat Interval: 60 seconds
+Retries: 2 (利用可能な場合)
+Request Timeout: 10 seconds
+Accepted Status Codes: 200
+JSON Query: $.status
+Expected Value: ok
+Ignore TLS/SSL Error: OFF
+Certificate Expiry Notification: ON (任意)
+Tags: matrix, maubot, webhook
+
+判定内容
+--------
+- HTTP 200 以外は Down（503 / 502 / 404 / 接続失敗 / TLSエラー等）
+- JSON の $.status が ok 以外なら Down
+- status は plugin / database / matrix のいずれかが失敗すると error になるため、
+  この1本で全体異常を検知できる
+
+正常レスポンス例 (HTTP 200)
+--------------------------
+{"status": "ok", "checks": {"plugin": "ok", "database": "ok", "matrix": "ok"}}
+
+異常レスポンス例 (HTTP 503)
+--------------------------
+{"status": "error", "checks": {"plugin": "ok", "database": "ok", "matrix": "error"}}
+
+注意
+----
+- Accepted Status Codes に 503 を入れないでください。
+  503 は異常として Down 判定させるのが正しい設定です。
+- Keyword タイプで "error" を除外（invert match）する方式は使わないでください。
+  空レスポンス・HTMLエラーページ・JSON破損でも異常を誤判定する可能性があります。
+  正常判定は JSON Query の $.status = ok を肯定一致させてください。
+- /health の結果はプラグイン側で最大5秒キャッシュされます。
+- Uptime Kuma からは認証ヘッダー不要です（公開GET）。
+
+コンポーネント別モニターを追加する場合 (任意)
+----------------------------------------------
+Monitor Type: HTTP(s) - Json Query
+URL: https://matrix.fediu.casa/webhook/roomhook/health
+Accepted Status Codes: 200
+
+Webhook Bot DB:
+  JSON Query: $.checks.database
+  Expected Value: ok
+
+Webhook Bot Matrix:
+  JSON Query: $.checks.matrix
+  Expected Value: ok
+
+Webhook Bot Plugin:
+  JSON Query: $.checks.plugin
+  Expected Value: ok
+
+※通常は $.status の1本で十分です。原因切り分けが必要な場合のみ追加してください。

@@ -227,6 +227,7 @@ GET https://<host>/webhook/roomhook/health
 - `health_enabled` / `health_cache_seconds` / `health_matrix_timeout` で制御可能
 
 Zabbixテンプレートは `contrib/zabbix/webhook_bot_health.yaml` にあります。
+Uptime KumaのJSON Query設定例は `contrib/uptime-kuma/webhook_bot_health.txt` にあります。
 HTTP agentで `/health` を取得し、JSONPathで `status` / `checks.*` を依存アイテム化します。
 URL・監視間隔・タイムアウト・NODATA期間・許容ステータスコード・正常値はテンプレートマクロ
 （`{$WEBHOOK.HEALTH.URL}` など）でホスト/テンプレート単位に変更できます。
