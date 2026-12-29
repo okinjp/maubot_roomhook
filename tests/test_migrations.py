@@ -16,6 +16,7 @@ from plugin.migrations import (
     upgrade_v6,
     upgrade_v7,
     upgrade_v8,
+    upgrade_v9,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -29,6 +30,7 @@ ALL_UPGRADES = (
     upgrade_v6,
     upgrade_v7,
     upgrade_v8,
+    upgrade_v9,
 )
 
 EXPECTED_ROOM_HOOK_COLUMNS = {
@@ -61,7 +63,7 @@ async def _rows(conn, query, args=()):
     return rows
 
 
-async def test_sqlite_schema_applies_v1_to_v8():
+async def test_sqlite_schema_applies_v1_to_v9():
     async with aiosqlite.connect(":memory:") as conn:
         conn.row_factory = aiosqlite.Row
         for upgrade in ALL_UPGRADES:
@@ -85,6 +87,14 @@ async def test_sqlite_schema_applies_v1_to_v8():
             row["name"] for row in await _rows(conn, "PRAGMA table_info(avatar_cache)")
         }
         assert avatar_columns == {"url_hash", "mxc_url", "created_ts"}
+
+        media_columns = {
+            row["name"] for row in await _rows(conn, "PRAGMA table_info(media_cache)")
+        }
+        assert media_columns == {
+            "url_hash", "mxc_url", "width", "height", "content_type",
+            "content_hash", "created_ts",
+        }
 
         # Defaults are usable after all migrations.
         await conn.execute(
@@ -139,6 +149,9 @@ async def test_v1_postgres_sql_uses_boolean_defaults_and_avatar_table():
     assert "revoked BOOLEAN NOT NULL DEFAULT FALSE" in queries[0]
     await upgrade_v8(FakeConn(), Scheme.POSTGRES)
     assert "CREATE TABLE IF NOT EXISTS avatar_cache" in queries[-1]
+    await upgrade_v9(FakeConn(), Scheme.POSTGRES)
+    assert any("CREATE TABLE IF NOT EXISTS media_cache" in q for q in queries)
+    assert any("idx_media_cache_content_hash" in q for q in queries)
 
 
 async def test_v3_and_v5_postgres_use_boolean_columns():
@@ -160,6 +173,6 @@ async def test_v3_and_v5_postgres_use_boolean_columns():
 async def test_upgrade_table_registration_and_plugin_hooks():
     # v1..v8 are registered in order in the shared upgrade table.
     assert upgrade_table.upgrades is not None
-    assert len(upgrade_table.upgrades) >= 8
+    assert len(upgrade_table.upgrades) >= 9
     assert RoomWebhooksPlugin.get_db_upgrade_table() is upgrade_table
     assert RoomWebhooksPlugin.get_config_class() is PluginConfig

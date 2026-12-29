@@ -136,7 +136,7 @@ def test_wait_true_with_attachment_lists_attachments():
 def test_wait_true_error_response_unchanged():
     p = make_delivery_plugin()
 
-    async def bad(token, data):
+    async def bad(token, data, headers=None):
         return False, "bad_token", None
 
     p._deliver_by_token = bad

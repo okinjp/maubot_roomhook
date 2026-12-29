@@ -50,6 +50,8 @@ def make_plugin(*, client=None, allow_html=False, message_format="markdown"):
     p.http = None
     p._avatar_cache = {}
     p._avatar_locks = {}
+    p._media_cache = {}
+    p._media_locks = {}
     p._tpl_cache = {}
     p.jinja = SandboxedEnvironment(autoescape=True)
     p.config = {
@@ -58,6 +60,12 @@ def make_plugin(*, client=None, allow_html=False, message_format="markdown"):
         "allow_html_format": allow_html,
         "max_chunks_per_message": 10,
         "max_body_bytes": 1048576,
+        "fetch_remote_media": True,
+        "remote_media_max_bytes": 5242880,
+        "remote_media_max_width": 4096,
+        "remote_media_max_height": 4096,
+        "remote_media_display_max_width": 480,
+        "remote_media_display_max_height": 640,
     }
     return p
 
@@ -76,6 +84,7 @@ def make_row(**kw):
         "avatar_url": None,
         "profile_mode": "static",
         "profile_prefix_fallback": True,
+        "parser": "auto",
     }
     base.update(kw)
     return base

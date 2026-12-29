@@ -58,10 +58,18 @@ def test_plugin_config_copies_all_known_keys_from_base():
         "enable_path_token_route",
         "allow_query_token",
         "allow_html_format",
+        "fetch_remote_media",
+        "remote_media_max_bytes",
+        "remote_media_max_width",
+        "remote_media_max_height",
+        "remote_media_display_max_width",
+        "remote_media_display_max_height",
     ):
         assert key in cfg, key
     assert cfg["message_format"] == "markdown"
     assert cfg["pl_required"] == 50
+    assert cfg["fetch_remote_media"] is True
+    assert cfg["remote_media_display_max_width"] == 480
     assert len(saved) == 1
 
 

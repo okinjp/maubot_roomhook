@@ -91,6 +91,23 @@ def test_markdown_single_line_fenced_code_block():
     assert "</code></pre>" in out
 
 
+def test_markdown_link_label_with_escaped_brackets_and_unescaping():
+    from plugin.bot import _render_link
+
+    md = "**" + _render_link("CI [success] #7", "https://e.test") + "**"
+    out = markdown_to_html(md)
+    assert 'href="https://e.test"' in out
+    assert ">CI [success] #7</a>" in out
+    assert "\\[" not in out and "\\#" not in out
+
+
+def test_markdown_unescapes_text_but_not_code():
+    out = markdown_to_html("**Issue \\#7** and `\\*code\\*`")
+    assert "Issue #7" in out
+    assert "\\#7" not in out
+    assert "\\*code\\*" in out
+
+
 def test_markdown_code_inline_emphasis_and_links():
     out = markdown_to_html("**b** *i* ~~s~~ `c` [x](https://e.test) https://bare.test")
     assert "<strong>b</strong>" in out

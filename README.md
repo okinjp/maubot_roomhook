@@ -100,6 +100,30 @@ These features are a compatibility bridge, not a full Discord webhook server:
 Discord snowflake IDs, interaction responses, editing/deleting messages and
 other Discord API features are not emulated.
 
+### Payload formats (parser)
+
+Each hook has a `parser` setting (default `auto`). Set it with
+`!webhook set <name> parser <auto|generic|discord|github> [!room|#alias]`
+and inspect it with `!webhook show`.
+
+- `auto` detects GitHub webhooks from the `X-GitHub-Event` header; other
+  payloads keep the existing generic/Discord behaviour.
+- `github` adapts common GitHub events (`push`, `pull_request`, `issues`,
+  `issue_comment`, `release`, `workflow_run`, `check_run`, `check_suite`,
+  `create`, `delete`, `fork`, `star`, `watch`, `ping`) into the common card
+  renderer. Unknown events get a generic GitHub summary card.
+- `generic` / `discord` explicitly keep the old behaviour.
+
+### Remote card images
+
+Images referenced by webhook cards (for example Discord embed `image` /
+`thumbnail`) are fetched from public HTTPS URLs, uploaded to Matrix media
+and rendered inline as `<img src="mxc://...">` inside the card. Fetching is
+enabled by default and can be disabled with `fetch_remote_media: false`.
+Uploads are cached by both source URL and file content hash, so repeated
+URLs and identical bytes from different URLs reuse the same Matrix media.
+Size, content-type, DNS/private-address and dimension limits apply.
+
 ### Install
 
 Grab the latest `.mbp` from the

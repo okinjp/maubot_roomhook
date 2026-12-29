@@ -289,7 +289,7 @@ def test_run_webhook_success_returns_204_and_delivers_parsed_data():
     p = make_delivery_plugin()
     seen = {}
 
-    async def deliver(token, data):
+    async def deliver(token, data, headers=None):
         seen["token"] = token
         seen["data"] = data
         return True, None, {"event_id": "$e1", "room_id": ROOM, "content": "hi"}
@@ -308,7 +308,7 @@ def test_run_webhook_success_returns_204_and_delivers_parsed_data():
 def test_run_webhook_wait_accepts_list_value_and_handles_broken_query():
     p = make_delivery_plugin()
 
-    async def deliver(token, data):
+    async def deliver(token, data, headers=None):
         return True, None, {"event_id": "$e1", "room_id": ROOM, "content": "hi"}
 
     p._deliver_by_token = deliver
@@ -344,7 +344,7 @@ def test_run_webhook_wait_accepts_list_value_and_handles_broken_query():
 def test_run_webhook_maps_delivery_errors(err, status):
     p = make_delivery_plugin()
 
-    async def deliver(token, data):
+    async def deliver(token, data, headers=None):
         return False, err, None
 
     p._deliver_by_token = deliver

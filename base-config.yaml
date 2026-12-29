@@ -27,3 +27,13 @@ allow_query_token: true
 # (no sanitisation beyond what Matrix clients themselves enforce). Leave
 # disabled unless you fully trust every webhook source.
 allow_html_format: false
+
+# Fetch remote images referenced by webhook cards (Discord embed images,
+# Slack image_url, etc.), upload them to Matrix media, and show them inline.
+# Remote URLs must be public HTTPS images and are cached by URL hash.
+fetch_remote_media: true
+remote_media_max_bytes: 5242880
+remote_media_max_width: 4096
+remote_media_max_height: 4096
+remote_media_display_max_width: 480
+remote_media_display_max_height: 640

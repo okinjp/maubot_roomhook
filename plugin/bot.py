@@ -22,6 +22,7 @@ from mautrix.util.config import BaseProxyConfig, ConfigUpdateHelper
 from mautrix.errors import MNotFound
 
 from .migrations import upgrade_table
+from .payloads import Card, NormalizedMessage, adapt_github, resolve_parser
 
 # ---------------- utils ----------------
 
@@ -100,6 +101,113 @@ AVATAR_ALLOWED_TYPES = {
     "image/webp": "webp",
     "image/gif": "gif",
 }
+
+MEDIA_CACHE_MAX = 2000
+MEDIA_ALLOWED_TYPES = dict(AVATAR_ALLOWED_TYPES)
+
+# Internal marker emitted by render_embeds() for an uploaded inline image.
+# Both the marker-line filter and the inline token are stripped from the
+# plain-text fallback body.
+EMBED_IMAGE_TOKEN_RE = re.compile(r"\x01MXIMGHEX:([^\x02]*)\x02")
+
+
+def parse_image_dimensions(data: bytes) -> Tuple[int, int]:
+    """Best-effort width/height parser for PNG, GIF, JPEG and WebP."""
+    try:
+        if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+            w = int.from_bytes(data[16:20], "big")
+            h = int.from_bytes(data[20:24], "big")
+            return (w, h) if w > 0 and h > 0 else (0, 0)
+        if len(data) >= 10 and data[:6] in (b"GIF87a", b"GIF89a"):
+            w = int.from_bytes(data[6:8], "little")
+            h = int.from_bytes(data[8:10], "little")
+            return (w, h) if w > 0 and h > 0 else (0, 0)
+        if len(data) >= 4 and data[:2] == b"\xff\xd8":
+            i = 2
+            sof_markers = {
+                0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+            }
+            while i + 4 <= len(data):
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                while i < len(data) and data[i] == 0xFF:
+                    i += 1
+                if i >= len(data):
+                    break
+                marker = data[i]
+                i += 1
+                if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0x01:
+                    continue
+                if i + 2 > len(data):
+                    break
+                seg_len = int.from_bytes(data[i:i + 2], "big")
+                if seg_len < 2 or i + seg_len > len(data):
+                    break
+                if marker in sof_markers and seg_len >= 7:
+                    h = int.from_bytes(data[i + 3:i + 5], "big")
+                    w = int.from_bytes(data[i + 5:i + 7], "big")
+                    return (w, h) if w > 0 and h > 0 else (0, 0)
+                i += seg_len
+            return (0, 0)
+        if len(data) >= 30 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            chunk = data[12:16]
+            if chunk == b"VP8X" and len(data) >= 30:
+                w = int.from_bytes(data[24:27], "little") + 1
+                h = int.from_bytes(data[27:30], "little") + 1
+                return (w, h) if w > 0 and h > 0 else (0, 0)
+            if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+                w = int.from_bytes(data[26:28], "little") & 0x3FFF
+                h = int.from_bytes(data[28:30], "little") & 0x3FFF
+                return (w, h) if w > 0 and h > 0 else (0, 0)
+            if chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+                bits = int.from_bytes(data[21:25], "little")
+                w = (bits & 0x3FFF) + 1
+                h = ((bits >> 14) & 0x3FFF) + 1
+                return (w, h) if w > 0 and h > 0 else (0, 0)
+    except Exception:
+        return (0, 0)
+    return (0, 0)
+
+
+def _embed_image_token(media: Dict[str, Any]) -> str:
+    import json as _json
+    rec = {
+        "src": str(media.get("src") or ""),
+        "width": int(media.get("width") or 0),
+        "height": int(media.get("height") or 0),
+        "alt": str(media.get("alt") or "image")[:256],
+    }
+    payload = _json.dumps(rec, ensure_ascii=False, separators=(",", ":")).encode("utf-8").hex()
+    return f"\x01MXIMGHEX:{payload}\x02"
+
+
+def _restore_embed_images(text: str) -> str:
+    import json as _json
+
+    def repl(m):
+        try:
+            rec = _json.loads(bytes.fromhex(m.group(1)).decode("utf-8"))
+        except Exception:
+            return ""
+        src = str(rec.get("src") or "")
+        if not src.startswith("mxc://") or any(ch.isspace() or ch in '"<>' for ch in src):
+            return ""
+        try:
+            w = max(0, min(int(rec.get("width") or 0), 4096))
+            h = max(0, min(int(rec.get("height") or 0), 4096))
+        except Exception:
+            w = h = 0
+        alt = html.escape(str(rec.get("alt") or "image"), quote=True)
+        attrs = [f'src="{html.escape(src, quote=True)}"', f'alt="{alt}"']
+        if w:
+            attrs.append(f'width="{w}"')
+        if h:
+            attrs.append(f'height="{h}"')
+        return "<img " + " ".join(attrs) + ">"
+
+    return EMBED_IMAGE_TOKEN_RE.sub(repl, text)
 
 def extract_message(data: Dict[str, Any]) -> Tuple[Optional[Any], Optional[str]]:
     """Find the human-readable message in a webhook payload.
@@ -370,10 +478,32 @@ def strip_embed_markers(text: str) -> str:
     if not text:
         return "" if text is None else str(text)
     s = EMBED_COLOR_OPEN_RE.sub("", str(text)).replace(EMBED_COLOR_CLOSE, "")
+    s = EMBED_IMAGE_TOKEN_RE.sub("", s)
     return "\n".join(
         line for line in s.split("\n")
         if not EMBED_CARD_MARKER_LINE_RE.match(line)
     )
+
+
+_MD_ESCAPE_UNESCAPE_RE = re.compile(r"\\([\\`*_{}\[\]()#+\-!~|>])")
+
+
+def _unescape_md_text_html(html_text: str) -> str:
+    """Turn Markdown backslash escapes back into literal text outside tags/code."""
+    parts = re.split(r"(<[^>]+>)", html_text)
+    out: List[str] = []
+    code_depth = 0
+    for part in parts:
+        if part.startswith("<") and part.endswith(">"):
+            tag = part.lower()
+            if tag.startswith("<pre") or tag.startswith("<code"):
+                code_depth += 1
+            elif tag.startswith("</pre") or tag.startswith("</code"):
+                code_depth = max(0, code_depth - 1)
+            out.append(part)
+        else:
+            out.append(part if code_depth else _MD_ESCAPE_UNESCAPE_RE.sub(r"\1", part))
+    return "".join(out)
 
 
 def markdown_to_html(md: str) -> str:
@@ -453,8 +583,16 @@ def markdown_to_html(md: str) -> str:
 
     text = re.sub(r"```([^\n`]*)\n([\s\S]*?)```", _codeblock_repl, text, flags=re.MULTILINE)
 
-    # 3) Inline code: `code` (not inside fenced blocks anymore)
-    text = re.sub(r"(?<!`)`([^`\n]+)`(?!`)", r"<code>\1</code>", text)
+    # 3) Inline code: `code` (not inside fenced blocks anymore). Protect the
+    # code spans from emphasis/link transforms until the end.
+    code_spans: List[str] = []
+
+    def _inline_code_repl(m):
+        token = f"\x01MXCODE{len(code_spans)}\x02"
+        code_spans.append(m.group(1))
+        return token
+
+    text = re.sub(r"(?<!`)`([^`\n]+)`(?!`)", _inline_code_repl, text)
 
     # 4) Emphasis
     text = re.sub(r"\*\*([^\n*]+)\*\*", r"<strong>\1</strong>", text)  # bold
@@ -464,8 +602,11 @@ def markdown_to_html(md: str) -> str:
     text = re.sub(r"__([^_\n]+)__", r"<u>\1</u>", text)                # underline
 
     # 5) Links: [label](url) — allow only http/https/mailto
+    def _unescape_label(s):
+        return re.sub(r"\\([\\`*_{}\[\]()#+\-!~|>])", r"\1", s)
+
     def _link_repl(m):
-        label = m.group(1)
+        label = _unescape_label(m.group(1))
         url = m.group(2)
         if not re.match(r"^(https?://|mailto:)", url, flags=re.IGNORECASE):
             return label  # do not link if scheme not allowed
@@ -474,7 +615,7 @@ def markdown_to_html(md: str) -> str:
         safe_url = html.escape(html.unescape(url), quote=True)
         return f'<a href="{safe_url}" rel="noreferrer noopener">{label}</a>'
 
-    text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link_repl, text)
+    text = re.sub(r"(?<!\\)\[((?:\\.|[^\]])+)\]\(([^)\s]+)\)", _link_repl, text)
 
     # 6) Autolink bare URLs (simple heuristic, avoid double-linking)
     #    We try not to match inside an existing tag/attribute by excluding quotes/brackets around.
@@ -647,6 +788,13 @@ def markdown_to_html(md: str) -> str:
         html_out,
     )
     html_out = html_out.replace(EMBED_COLOR_CLOSE, "</span>")
+    html_out = _unescape_md_text_html(html_out)
+    html_out = _restore_embed_images(html_out)
+    html_out = re.sub(
+        r"\x01MXCODE(\d+)\x02",
+        lambda m: f"<code>{code_spans[int(m.group(1))]}</code>",
+        html_out,
+    )
     return html_out
 
 
@@ -675,13 +823,20 @@ def _safe_http_url(value: Any) -> str:
     return url.replace("(", "%28").replace(")", "%29")
 
 
+def _escape_md_label(s: str) -> str:
+    # Link labels only need characters that would end the label or trigger
+    # another Markdown construct.  Leaving #, - and + alone keeps issue/PR
+    # titles readable in both HTML and the plain-text fallback.
+    return re.sub(r"([\\`*_{}\[\]()])", r"\\\1", str(s or ""))
+
+
 def _render_link(label: str, url: str, plain: bool = False) -> str:
     safe = _safe_http_url(url)
     if plain:
         return f"{label} ({safe})" if safe else label
     if not safe:
-        return escape_md(label)
-    return f"[{escape_md(label)}]({safe})"
+        return _escape_md_label(label)
+    return f"[{_escape_md_label(label)}]({safe})"
 
 
 def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
@@ -691,6 +846,8 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
     plain = fmt == "plaintext"
     blocks: List[str] = []
     for emb in embeds:
+        if isinstance(emb, Card):
+            emb = emb.to_embed()
         if not isinstance(emb, dict):
             continue
         lines: List[str] = []
@@ -743,6 +900,10 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
         for key, label in (("thumbnail", "Thumbnail"), ("image", "Image"), ("video", "Video")):
             media = emb.get(key)
             if isinstance(media, dict):
+                inline = media.get("_inline_media")
+                if (not plain and isinstance(inline, dict)
+                        and str(inline.get("src") or "").startswith("mxc://")):
+                    lines.append(_embed_image_token(inline))
                 murl = _safe_http_url(media.get("url"))
                 if murl:
                     lines.append(f"{label}: {murl}" if plain else f"[{label}]({murl})")
@@ -885,6 +1046,12 @@ class PluginConfig(BaseProxyConfig):
         h.copy("enable_path_token_route")
         h.copy("allow_query_token")
         h.copy("allow_html_format")
+        h.copy("fetch_remote_media")
+        h.copy("remote_media_max_bytes")
+        h.copy("remote_media_max_width")
+        h.copy("remote_media_max_height")
+        h.copy("remote_media_display_max_width")
+        h.copy("remote_media_display_max_height")
 
 # ---------------- plugin ----------------
 
@@ -917,6 +1084,9 @@ class RoomWebhooksPlugin(Plugin):
         # avatar URL hash -> mxc URI / per-URL fetch locks
         self._avatar_cache: Dict[str, str] = {}
         self._avatar_locks: Dict[str, asyncio.Lock] = {}
+        self._media_cache: Dict[str, Dict[str, Any]] = {}
+        self._media_content_cache: Dict[str, Dict[str, Any]] = {}
+        self._media_locks: Dict[str, asyncio.Lock] = {}
         self.log.info(f"Webhook base URL: {self.webapp_url}")
 
     def _get_template(self, src: str) -> jinja2.Template:
@@ -1269,7 +1439,7 @@ class RoomWebhooksPlugin(Plugin):
             "- `!webhook show <name> [!room|#alias]` — Show endpoints without token\n"
             "- `!webhook delete <name> [!room|#alias]` — Delete a hook\n"
             "- `!webhook move <name> [!from|#alias] <!to|#alias>` — Move a hook to another room (token unchanged)\n"
-            "- `!webhook set <name> <fmt|type|raw> <value> [!room|#alias]` — Per-hook fmt/type/raw\n"
+            "- `!webhook set <name> <fmt|type|raw|parser> <value> [!room|#alias]` — Per-hook fmt/type/raw\n"
             "- `!webhook tpl <name> reset|message <code> [!room|#alias]` — Manage Jinja template\n"
             "- `!webhook profile show <name> [!room|#alias]` — Show per-hook profile\n"
             "- `!webhook profile set <name> <displayname> [mxc://…] [!room|#alias]` — Set display/avatar\n"
@@ -1511,18 +1681,21 @@ class RoomWebhooksPlugin(Plugin):
 
         rid_s = str(rid)
         row = await self.database.fetchrow("""
-            SELECT revoked FROM room_hooks WHERE room_id=$1 AND name=$2
+            SELECT revoked, COALESCE(parser, 'auto') AS parser
+              FROM room_hooks WHERE room_id=$1 AND name=$2
         """, rid_s, name)
         if not row or row["revoked"]:
             await self._reply(evt, "No active hook.")
             return
         url_send = f"{self.webapp_url}send"
         url_path = f"{self.webapp_url}<token>"
+        parser_name = row["parser"] if row else "auto"
         await self._notice(
             evt.room_id,
             f"**{name}**\n"
             f"- Bearer: `POST {url_send}` with `Authorization: Bearer <token>`\n"
-            f"- Path:   `POST {url_path}`",
+            f"- Path:   `POST {url_path}`\n"
+            f"- Parser: `{parser_name}`",
             markdown=True,
         )
 
@@ -1632,17 +1805,17 @@ class RoomWebhooksPlugin(Plugin):
         )
 
     # ---- set (fmt/type/raw) ----
-    @webhook.subcommand(name="set", help="Set per-hook format/type/raw: !webhook set <name> <fmt|type|raw> <value> [!room|#alias]")
+    @webhook.subcommand(name="set", help="Set per-hook format/type/raw/parser: !webhook set <name> <fmt|type|raw|parser> <value> [!room|#alias]")
     @command.argument("args", pass_raw=True, required=False)
     async def webhook_set(self, evt: MessageEvent, args: Optional[str] = None) -> None:
         if not args:
-            await self._reply(evt, "Usage: `!webhook set <name> <fmt|type|raw> <value> [!room|#alias]`")
+            await self._reply(evt, "Usage: `!webhook set <name> <fmt|type|raw|parser> <value> [!room|#alias]`")
             return
 
         parts = args.split()
         parts2, target = self._maybe_peel_target(parts)
         if len(parts2) < 3:
-            await self._reply(evt, "Usage: `!webhook set <name> <fmt|type|raw> <value> [!room|#alias]`")
+            await self._reply(evt, "Usage: `!webhook set <name> <fmt|type|raw|parser> <value> [!room|#alias]`")
             return
 
         name, key, value = parts2[0], parts2[1].lower(), " ".join(parts2[2:])
@@ -1680,8 +1853,15 @@ class RoomWebhooksPlugin(Plugin):
             await self.database.execute(
                 "UPDATE room_hooks SET raw=$1 WHERE room_id=$2 AND name=$3", flag, rid_s, name
             )
+        elif key == "parser":
+            v = value.strip().lower()
+            if v not in ("auto", "generic", "discord", "github"):
+                await self._reply(evt, "Invalid parser: use `auto|generic|discord|github`"); return
+            await self.database.execute(
+                "UPDATE room_hooks SET parser=$1 WHERE room_id=$2 AND name=$3", v, rid_s, name
+            )
         else:
-            await self._reply(evt, "Unknown setting. Use `fmt|type|raw`"); return
+            await self._reply(evt, "Unknown setting. Use `fmt|type|raw|parser`"); return
         await self._reply(evt, "✅ Updated.")
 
     # ---- template ----
@@ -1983,7 +2163,7 @@ class RoomWebhooksPlugin(Plugin):
             status = 413 if msg == "payload_too_large" else 400
             return Response(status=status, text=msg)
 
-        ok, err, info = await self._deliver_by_token(token, data)
+        ok, err, info = await self._deliver_by_token(token, data, headers=req.headers)
         if not ok:
             return self._err_to_resp(err)
         wait_raw = ""
@@ -2060,11 +2240,12 @@ class RoomWebhooksPlugin(Plugin):
     # ---------------- core delivery ----------------
 
     async def _deliver_by_token(
-        self, token: str, data: Dict[str, Any]
+        self, token: str, data: Dict[str, Any], headers: Optional[Dict[str, Any]] = None
     ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
         tok_h = sha256_hex(token)
         row = await self.database.fetchrow("""
             SELECT room_id, name, revoked, fmt, msgtype, msg_tpl, raw,
+                   COALESCE(parser, 'auto') AS parser,
                    label, displayname, avatar_url, profile_mode,
                    COALESCE(profile_prefix_fallback, TRUE) AS profile_prefix_fallback
               FROM room_hooks
@@ -2088,7 +2269,7 @@ class RoomWebhooksPlugin(Plugin):
             return False, "rate_limited", None
         if not self._rate_ok(f"room:{row['room_id']}", room_limit, room_burst):
             return False, "rate_limited", None
-        return await self._render_and_send(row, data)
+        return await self._render_and_send(row, data, headers=headers)
 
     async def _validate_avatar_url(self, url: str) -> bool:
         try:
@@ -2227,6 +2408,275 @@ class RoomWebhooksPlugin(Plugin):
                 return ""
             await self._store_cached_avatar(url_hash, mxc)
             return mxc
+
+    # ---- remote media (inline images in webhook cards) ----
+
+    def _media_display_dims(self, width: int, height: int, *, thumbnail: bool = False) -> Tuple[int, int]:
+        if width <= 0 or height <= 0:
+            return (0, 0)
+        if thumbnail:
+            max_w = 200
+            max_h = 240
+        else:
+            max_w = int(self.config.get("remote_media_display_max_width") or 480)
+            max_h = int(self.config.get("remote_media_display_max_height") or 640)
+        scale = 1.0
+        if max_w > 0 and width > max_w:
+            scale = min(scale, max_w / float(width))
+        if max_h > 0 and height > max_h:
+            scale = min(scale, max_h / float(height))
+        return (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+
+    async def _get_cached_media(self, url_hash: str) -> Optional[Dict[str, Any]]:
+        cache = getattr(self, "_media_cache", None)
+        if cache is None:
+            cache = self._media_cache = {}
+        cached = cache.get(url_hash)
+        if isinstance(cached, dict) and cached.get("mxc"):
+            return cached
+        try:
+            row = await self.database.fetchrow(
+                "SELECT mxc_url, width, height, content_type, content_hash "
+                "FROM media_cache WHERE url_hash=$1",
+                url_hash,
+            )
+        except Exception as e:
+            self.log.debug(f"Media cache lookup failed: {e}")
+            return None
+        if row:
+            mxc = row["mxc_url"]
+            if isinstance(mxc, str) and mxc.startswith("mxc://"):
+                rec = {
+                    "mxc": mxc,
+                    "width": int(row["width"] or 0),
+                    "height": int(row["height"] or 0),
+                    "content_type": str(row["content_type"] or ""),
+                    "content_hash": str(row["content_hash"] or ""),
+                }
+                cache[url_hash] = rec
+                if rec["content_hash"]:
+                    ccache = getattr(self, "_media_content_cache", None)
+                    if ccache is None:
+                        ccache = self._media_content_cache = {}
+                    ccache.setdefault(rec["content_hash"], rec)
+                return rec
+        return None
+
+    async def _get_cached_media_by_content(self, content_hash: str) -> Optional[Dict[str, Any]]:
+        if not content_hash:
+            return None
+        ccache = getattr(self, "_media_content_cache", None)
+        if ccache is None:
+            ccache = self._media_content_cache = {}
+        cached = ccache.get(content_hash)
+        if isinstance(cached, dict) and cached.get("mxc"):
+            return cached
+        try:
+            row = await self.database.fetchrow(
+                "SELECT mxc_url, width, height, content_type, content_hash "
+                "FROM media_cache WHERE content_hash=$1 LIMIT 1",
+                content_hash,
+            )
+        except Exception as e:
+            self.log.debug(f"Media content cache lookup failed: {e}")
+            return None
+        if row:
+            mxc = row["mxc_url"]
+            if isinstance(mxc, str) and mxc.startswith("mxc://"):
+                rec = {
+                    "mxc": mxc,
+                    "width": int(row["width"] or 0),
+                    "height": int(row["height"] or 0),
+                    "content_type": str(row["content_type"] or ""),
+                    "content_hash": content_hash,
+                }
+                ccache[content_hash] = rec
+                return rec
+        return None
+
+    async def _store_cached_media(
+        self, url_hash: str, mxc: str, width: int, height: int, content_type: str,
+        content_hash: str = ""
+    ) -> None:
+        cache = getattr(self, "_media_cache", None)
+        if cache is None:
+            cache = self._media_cache = {}
+        if len(cache) >= 5000:
+            cache.clear()
+        rec = {
+            "mxc": mxc,
+            "width": width,
+            "height": height,
+            "content_type": content_type,
+            "content_hash": content_hash,
+        }
+        cache[url_hash] = rec
+        if content_hash:
+            ccache = getattr(self, "_media_content_cache", None)
+            if ccache is None:
+                ccache = self._media_content_cache = {}
+            ccache[content_hash] = rec
+        try:
+            await self.database.execute(
+                "INSERT INTO media_cache "
+                "(url_hash, mxc_url, width, height, content_type, content_hash, created_ts) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7) "
+                "ON CONFLICT(url_hash) DO UPDATE SET "
+                "mxc_url=EXCLUDED.mxc_url, width=EXCLUDED.width, height=EXCLUDED.height, "
+                "content_type=EXCLUDED.content_type, content_hash=EXCLUDED.content_hash, "
+                "created_ts=EXCLUDED.created_ts",
+                url_hash, mxc, width, height, content_type, content_hash, now_ms(),
+            )
+            cnt = await self.database.fetchrow("SELECT COUNT(*) AS c FROM media_cache")
+            count = int(cnt["c"]) if cnt else 0
+            if count > MEDIA_CACHE_MAX:
+                await self.database.execute(
+                    "DELETE FROM media_cache WHERE url_hash IN ("
+                    "SELECT url_hash FROM media_cache ORDER BY created_ts ASC LIMIT $1)",
+                    count - (MEDIA_CACHE_MAX - 500),
+                )
+        except Exception as e:
+            self.log.debug(f"Media cache store failed: {e}")
+
+    async def _resolve_media_url(self, url: str, *, thumbnail: bool = False) -> Optional[Dict[str, Any]]:
+        url = (url or "").strip()
+        if not url:
+            return None
+        if url.startswith("mxc://"):
+            return {"mxc": url, "width": 0, "height": 0, "content_type": "image/*"}
+        if not bool(self.config.get("fetch_remote_media", True)):
+            return None
+        if not url.startswith("https://") or self.http is None:
+            return None
+        url_hash = sha256_hex(url)
+        cached = await self._get_cached_media(url_hash)
+        if cached:
+            dw, dh = self._media_display_dims(
+                int(cached.get("width") or 0), int(cached.get("height") or 0), thumbnail=thumbnail
+            )
+            return {
+                "mxc": cached["mxc"],
+                "width": dw,
+                "height": dh,
+                "content_type": cached.get("content_type") or "",
+            }
+        locks = getattr(self, "_media_locks", None)
+        if locks is None:
+            locks = self._media_locks = {}
+        if len(locks) >= 2000:
+            locks.clear()
+        lock = locks.setdefault(url_hash, asyncio.Lock())
+        async with lock:
+            cached = await self._get_cached_media(url_hash)
+            if cached:
+                dw, dh = self._media_display_dims(
+                    int(cached.get("width") or 0), int(cached.get("height") or 0), thumbnail=thumbnail
+                )
+                return {
+                    "mxc": cached["mxc"],
+                    "width": dw,
+                    "height": dh,
+                    "content_type": cached.get("content_type") or "",
+                }
+            if not await self._validate_avatar_url(url):
+                self.log.warning("Rejected media URL (must be public HTTPS on port 443)")
+                return None
+            max_bytes = int(self.config.get("remote_media_max_bytes") or 5 * 1024 * 1024)
+            max_width = int(self.config.get("remote_media_max_width") or 4096)
+            max_height = int(self.config.get("remote_media_max_height") or 4096)
+            try:
+                timeout = ClientTimeout(total=15)
+                headers = {"User-Agent": "maubot-roomhook/0.5.0"}
+                async with self.http.get(
+                    url, timeout=timeout, allow_redirects=False, headers=headers
+                ) as resp:
+                    if resp.status != 200:
+                        self.log.warning(f"Media fetch failed: HTTP {resp.status}")
+                        return None
+                    ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                    ext = MEDIA_ALLOWED_TYPES.get(ctype)
+                    if not ext:
+                        self.log.warning(f"Media fetch rejected content type: {ctype or 'unknown'}")
+                        return None
+                    if resp.content_length is not None and resp.content_length > max_bytes:
+                        self.log.warning("Media fetch rejected: image too large")
+                        return None
+                    chunks: List[bytes] = []
+                    total = 0
+                    async for chunk in resp.content.iter_chunked(16384):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            self.log.warning("Media fetch rejected: image too large")
+                            return None
+                        chunks.append(chunk)
+                    raw = b"".join(chunks)
+                    if not raw:
+                        return None
+                width, height = parse_image_dimensions(raw)
+                if width <= 0 or height <= 0:
+                    self.log.warning("Media fetch rejected: could not determine image dimensions")
+                    return None
+                if width > max_width or height > max_height:
+                    self.log.warning(f"Media fetch rejected: dimensions {width}x{height} too large")
+                    return None
+                content_hash = hashlib.sha256(raw).hexdigest()
+                by_content = await self._get_cached_media_by_content(content_hash)
+                if by_content:
+                    mxc = by_content["mxc"]
+                else:
+                    mxc = str(await self.client.upload_media(
+                        raw,
+                        mime_type=ctype,
+                        filename=f"media-{url_hash[:12]}.{ext}",
+                    ))
+            except Exception as e:
+                self.log.warning(f"Media fetch/upload failed: {type(e).__name__}: {e}")
+                return None
+            if not mxc.startswith("mxc://"):
+                self.log.warning("Media upload returned an invalid URI")
+                return None
+            await self._store_cached_media(
+                url_hash, mxc, width, height, ctype, content_hash=content_hash
+            )
+            dw, dh = self._media_display_dims(width, height, thumbnail=thumbnail)
+            return {"mxc": mxc, "width": dw, "height": dh, "content_type": ctype}
+
+    async def _prepare_embeds_media(self, embeds: Any) -> Any:
+        if not isinstance(embeds, list) or not embeds:
+            return embeds
+        max_media = 4
+        attempts = 0
+        out: List[Any] = []
+        for emb in embeds:
+            if isinstance(emb, Card):
+                emb = emb.to_embed()
+            if not isinstance(emb, dict):
+                out.append(emb)
+                continue
+            copy = dict(emb)
+            for key, label in (("image", "Image"), ("thumbnail", "Thumbnail")):
+                media = emb.get(key)
+                if not isinstance(media, dict):
+                    continue
+                url = media.get("url")
+                if not isinstance(url, str) or not url.strip():
+                    continue
+                if attempts >= max_media:
+                    continue
+                attempts += 1
+                resolved = await self._resolve_media_url(url, thumbnail=(key == "thumbnail"))
+                if not resolved:
+                    continue
+                mcopy = dict(media)
+                mcopy["_inline_media"] = {
+                    "src": resolved["mxc"],
+                    "width": resolved.get("width") or 0,
+                    "height": resolved.get("height") or 0,
+                    "alt": label,
+                }
+                copy[key] = mcopy
+            out.append(copy)
+        return out
 
     async def _resolve_profile_for_message(self, row: Dict[str, Any], data: Dict[str, Any]) -> Tuple[str, str, str]:
         label = (row.get("label") or row.get("name") or "").strip()
@@ -2370,9 +2820,14 @@ class RoomWebhooksPlugin(Plugin):
         return chunks
 
     async def _render_and_send(
-        self, row: Dict[str, Any], data: Dict[str, Any]
+        self, row: Dict[str, Any], data: Dict[str, Any],
+        headers: Optional[Dict[str, Any]] = None
     ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
         room = RoomID(row["room_id"])
+        parser_used = resolve_parser(row.get("parser"), headers, data)
+        normalized: Optional[NormalizedMessage] = None
+        if parser_used == "github":
+            normalized = adapt_github(data, headers)
         fmt = (row["fmt"] or self.config["message_format"]).lower()
         msgtype = (row["msgtype"] or self.config["message_type"])
         prefix_enabled = bool(row.get("profile_prefix_fallback", True))
@@ -2407,8 +2862,17 @@ class RoomWebhooksPlugin(Plugin):
             text_to_send = str(data["html"])
             text_fmt = "html"
         else:
-            body, title = extract_message(data)
-            embeds_text = render_embeds(data.get("embeds"), fmt)
+            if normalized is not None:
+                body, title = normalized.content, None
+                embeds_source: Any = [c.to_embed() for c in normalized.embeds]
+                components_source: Any = normalized.components
+            else:
+                body, title = extract_message(data)
+                embeds_source = data.get("embeds")
+                components_source = data.get("components")
+            if fmt in ("markdown", "html"):
+                embeds_source = await self._prepare_embeds_media(embeds_source)
+            embeds_text = render_embeds(embeds_source, fmt)
             parts: List[str] = []
             if body is not None and str(body).strip() != "":
                 text_out = str(body)
@@ -2419,7 +2883,7 @@ class RoomWebhooksPlugin(Plugin):
                 parts.append(text_out)
             if embeds_text:
                 parts.append(embeds_text)
-            components_text = render_components(data.get("components"), fmt)
+            components_text = render_components(components_source, fmt)
             if components_text:
                 parts.append(components_text)
             if parts:
@@ -2451,13 +2915,18 @@ class RoomWebhooksPlugin(Plugin):
                 if att.get("id"):
                     event_ids.append(att["id"])
 
-        body, _ = extract_message(data)
-        if isinstance(data.get("content"), str):
-            response_content = data["content"]
-        elif body is not None:
-            response_content = str(body)
+        if normalized is not None:
+            response_content = normalized.content
+            if not response_content and normalized.embeds:
+                response_content = normalized.embeds[0].title
         else:
-            response_content = ""
+            body, _ = extract_message(data)
+            if isinstance(data.get("content"), str):
+                response_content = data["content"]
+            elif body is not None:
+                response_content = str(body)
+            else:
+                response_content = ""
         info = {
             "event_id": event_ids[0] if event_ids else None,
             "event_ids": event_ids,

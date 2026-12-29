@@ -28,6 +28,7 @@ from plugin.migrations import (
     upgrade_v6,
     upgrade_v7,
     upgrade_v8,
+    upgrade_v9,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -133,6 +134,7 @@ async def db():
             upgrade_v6,
             upgrade_v7,
             upgrade_v8,
+            upgrade_v9,
         ):
             await upgrade(conn, Scheme.SQLITE)
         await conn.commit()
@@ -475,6 +477,7 @@ async def test_webhook_show_states(db):
     await call(p, "webhook_show", evt(), "deploy")
     md = last_markdown(p)
     assert "deploy" in md
+    assert "Parser: `auto`" in md
     assert "https://hooks.example/send" in md
     assert "https://hooks.example/<token>" in md
     assert "https://hooks.example/hook/" not in md
@@ -525,6 +528,12 @@ async def test_webhook_set_updates_and_validates(db):
     assert "Invalid type" in last_reply(p)
     await call(p, "webhook_set", evt(), "deploy raw maybe")
     assert "Invalid raw" in last_reply(p)
+    await call(p, "webhook_set", evt(), "deploy parser github")
+    assert (await get_hook(db, name="deploy"))["parser"] == "github"
+    await call(p, "webhook_set", evt(), "deploy parser auto")
+    assert (await get_hook(db, name="deploy"))["parser"] == "auto"
+    await call(p, "webhook_set", evt(), "deploy parser jira")
+    assert "Invalid parser" in last_reply(p)
     await call(p, "webhook_set", evt(), "deploy unknown x")
     assert "Unknown setting" in last_reply(p)
 
