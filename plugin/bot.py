@@ -2418,8 +2418,8 @@ class RoomWebhooksPlugin(Plugin):
             max_w = 200
             max_h = 240
         else:
-            max_w = int(self.config.get("remote_media_display_max_width") or 480)
-            max_h = int(self.config.get("remote_media_display_max_height") or 640)
+            max_w = int(self.config.get("remote_media_display_max_width", 480) or 480)
+            max_h = int(self.config.get("remote_media_display_max_height", 640) or 640)
         scale = 1.0
         if max_w > 0 and width > max_w:
             scale = min(scale, max_w / float(width))
@@ -2581,9 +2581,9 @@ class RoomWebhooksPlugin(Plugin):
             if not await self._validate_avatar_url(url):
                 self.log.warning("Rejected media URL (must be public HTTPS on port 443)")
                 return None
-            max_bytes = int(self.config.get("remote_media_max_bytes") or 5 * 1024 * 1024)
-            max_width = int(self.config.get("remote_media_max_width") or 4096)
-            max_height = int(self.config.get("remote_media_max_height") or 4096)
+            max_bytes = int(self.config.get("remote_media_max_bytes", 5242880) or 5 * 1024 * 1024)
+            max_width = int(self.config.get("remote_media_max_width", 4096) or 4096)
+            max_height = int(self.config.get("remote_media_max_height", 4096) or 4096)
             try:
                 timeout = ClientTimeout(total=15)
                 headers = {"User-Agent": "maubot-roomhook/0.5.0"}

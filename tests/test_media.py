@@ -439,3 +439,18 @@ def test_embed_image_token_helpers_and_markdown_restore():
     assert _restore_embed_images("\x01MXIMGHEX:zz\x02") == ""
     assert strip_embed_markers(token) == ""
     assert strip_embed_markers(None) == ""
+
+
+def test_media_uses_defaults_when_config_get_requires_default_value():
+    class StrictConfig(dict):
+        def get(self, key, default_value):
+            return super().get(key, default_value)
+
+    db = MediaDB()
+    http = MediaHTTP()
+    client = FakeClient()
+    p = make_media_plugin(http=http, db=db, client=client)
+    p.config = StrictConfig(p.config)
+    result = run(p._resolve_media_url(URL))
+    assert result["mxc"] == "mxc://hs/upload1"
+    assert p.config.get("missing-key", "fallback") == "fallback"
