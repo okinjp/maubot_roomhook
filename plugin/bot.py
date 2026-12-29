@@ -1867,9 +1867,41 @@ class RoomWebhooksPlugin(Plugin):
             status = 413 if msg == "payload_too_large" else 400
             return Response(status=status, text=msg)
 
-        ok, err = await self._deliver_by_token(token, data)
+        ok, err, info = await self._deliver_by_token(token, data)
         if not ok:
             return self._err_to_resp(err)
+        wait_raw = ""
+        try:
+            wait_raw = req.rel_url.query.get("wait", "")
+            if isinstance(wait_raw, (list, tuple)):
+                wait_raw = wait_raw[0] if wait_raw else ""
+        except Exception:
+            wait_raw = ""
+        if str(wait_raw).strip().lower() in ("1", "true"):
+            info = info or {}
+            payload = {
+                "id": info.get("event_id") or "",
+                "type": 0,
+                "content": info.get("content") or "",
+                "channel_id": info.get("room_id") or "",
+                "timestamp": datetime.now(timezone.utc).isoformat(
+                    timespec="milliseconds"
+                ).replace("+00:00", "Z"),
+                "attachments": info.get("attachments") or [],
+                "embeds": [],
+                "components": [],
+                "mentions": [],
+                "mention_roles": [],
+                "pinned": False,
+                "mention_everyone": False,
+                "tts": False,
+                "flags": 0,
+            }
+            return Response(
+                status=200,
+                text=json.dumps(payload, ensure_ascii=False),
+                content_type="application/json",
+            )
         return Response(status=204)
 
     @web.post("/send")
@@ -1901,7 +1933,9 @@ class RoomWebhooksPlugin(Plugin):
 
     # ---------------- core delivery ----------------
 
-    async def _deliver_by_token(self, token: str, data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    async def _deliver_by_token(
+        self, token: str, data: Dict[str, Any]
+    ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
         tok_h = sha256_hex(token)
         row = await self.database.fetchrow("""
             SELECT room_id, name, revoked, fmt, msgtype, msg_tpl, raw,
@@ -1912,10 +1946,10 @@ class RoomWebhooksPlugin(Plugin):
              LIMIT 1
         """, tok_h)
         if not row:
-            return False, "bad_token"
+            return False, "bad_token", None
         row = row_to_dict(row)
         if row["revoked"]:
-            return False, "revoked"
+            return False, "revoked", None
         # Flood protection: limit per hook and per room (all hooks in the
         # room combined), so a runaway script cannot flood a room. Keyed on
         # the resolved hook, not the attempted token, so invalid tokens
@@ -1925,9 +1959,9 @@ class RoomWebhooksPlugin(Plugin):
         hook_burst = int(self.config["rate_limit_burst"] or 0)
         room_burst = int(self.config["room_rate_limit_burst"] or 0)
         if not self._rate_ok(f"hook:{row['room_id']}:{row['name']}", hook_limit, hook_burst):
-            return False, "rate_limited"
+            return False, "rate_limited", None
         if not self._rate_ok(f"room:{row['room_id']}", room_limit, room_burst):
-            return False, "rate_limited"
+            return False, "rate_limited", None
         return await self._render_and_send(row, data)
 
     async def _validate_avatar_url(self, url: str) -> bool:
@@ -2206,7 +2240,9 @@ class RoomWebhooksPlugin(Plugin):
             chunks[-1] += f"\n… [truncated: {dropped} more chunk(s) dropped]"
         return chunks
 
-    async def _render_and_send(self, row: Dict[str, Any], data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    async def _render_and_send(
+        self, row: Dict[str, Any], data: Dict[str, Any]
+    ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
         room = RoomID(row["room_id"])
         fmt = (row["fmt"] or self.config["message_format"]).lower()
         msgtype = (row["msgtype"] or self.config["message_type"])
@@ -2232,7 +2268,7 @@ class RoomWebhooksPlugin(Plugin):
                 rendered = tpl.render({"json": safe_data, "data": safe_data, "escape_md": escape_md})
             except Exception as e:
                 self.log.error(f"Template render error for {row['room_id']}/{row['name']}: {e}")
-                return False, "template_error"
+                return False, "template_error", None
             text_to_send = rendered
         elif bool(row.get("raw", False)):
             raw_text = json.dumps(safe_data, ensure_ascii=False, indent=2)
@@ -2264,18 +2300,43 @@ class RoomWebhooksPlugin(Plugin):
                 text_to_send = f"**Data received**\n```\n{raw_text}\n```"
                 text_fmt = "markdown"
 
+        event_ids: List[str] = []
+        attachments: List[Dict[str, Any]] = []
         if text_to_send is not None:
             for chunk in self._capped_chunks(text_to_send):
-                ok, err = await self._send_profiled_content(
+                ok, err, event_id = await self._send_profiled_content(
                     room, row, chunk, text_fmt, msgtype, data, prefix_enabled
                 )
                 if not ok:
-                    return False, err
+                    return False, err, None
+                if event_id:
+                    event_ids.append(event_id)
         if files:
-            ok, err = await self._send_attachments(room, row, files, data, prefix_enabled)
+            ok, err, sent_attachments = await self._send_attachments(
+                room, row, files, data, prefix_enabled
+            )
             if not ok:
-                return False, err
-        return True, None
+                return False, err, None
+            for att in sent_attachments:
+                attachments.append(att)
+                if att.get("id"):
+                    event_ids.append(att["id"])
+
+        body, _ = extract_message(data)
+        if isinstance(data.get("content"), str):
+            response_content = data["content"]
+        elif body is not None:
+            response_content = str(body)
+        else:
+            response_content = ""
+        info = {
+            "event_id": event_ids[0] if event_ids else None,
+            "event_ids": event_ids,
+            "attachments": attachments,
+            "content": response_content,
+            "room_id": str(room),
+        }
+        return True, None, info
 
     async def _send_attachments(
         self,
@@ -2284,7 +2345,7 @@ class RoomWebhooksPlugin(Plugin):
         files: List[Dict[str, Any]],
         data: Dict[str, Any],
         prefix_enabled: bool,
-    ) -> Tuple[bool, Optional[str]]:
+    ) -> Tuple[bool, Optional[str], List[Dict[str, Any]]]:
         try:
             prof_id, prof_dn, prof_av = await self._resolve_profile_for_message(row, data)
         except Exception as e:
@@ -2292,8 +2353,9 @@ class RoomWebhooksPlugin(Plugin):
                 f"Profile resolution failed for {row.get('room_id')}/{row.get('name')}: "
                 f"{type(e).__name__}: {e}"
             )
-            return False, "send_failed"
+            return False, "send_failed", []
 
+        sent_attachments: List[Dict[str, Any]] = []
         for f in files:
             payload = f.get("data")
             if not isinstance(payload, (bytes, bytearray)):
@@ -2326,15 +2388,22 @@ class RoomWebhooksPlugin(Plugin):
                     "avatar_url": prof_av,
                     "has_fallback": bool(prefix_enabled),
                 }
-                await self.client.send_message(room, mec)
+                event_id = await self.client.send_message(room, mec)
+                sent_attachments.append({
+                    "id": str(event_id) if event_id else "",
+                    "filename": filename,
+                    "size": len(raw),
+                    "content_type": ctype,
+                    "url": mxc,
+                })
             except Exception as e:
                 self.log.warning(
                     f"Attachment send failed for {row.get('room_id')}/{row.get('name')}: "
                     f"{type(e).__name__}: {e}"
                 )
                 self.log.debug("Attachment failure traceback:", exc_info=True)
-                return False, "send_failed"
-        return True, None
+                return False, "send_failed", []
+        return True, None, sent_attachments
 
     async def _send_profiled_content(
         self,
@@ -2345,7 +2414,7 @@ class RoomWebhooksPlugin(Plugin):
         msgtype: str,
         data: Dict[str, Any],
         prefix_enabled: bool,
-    ) -> Tuple[bool, Optional[str]]:
+    ) -> Tuple[bool, Optional[str], Optional[str]]:
         try:
             prof_id, prof_dn, prof_av = await self._resolve_profile_for_message(row, data)
             plain, html_body = self._build_plain_and_html(prof_dn, content, fmt, prefix_enabled)
@@ -2362,15 +2431,15 @@ class RoomWebhooksPlugin(Plugin):
                 "avatar_url": prof_av,
                 "has_fallback": bool(prefix_enabled),
             }
-            await self.client.send_message(room, mec)
-            return True, None
+            event_id = await self.client.send_message(room, mec)
+            return True, None, str(event_id) if event_id else None
         except Exception as e:
             self.log.warning(
                 f"Send failed for {row.get('room_id')}/{row.get('name')}: "
                 f"{type(e).__name__}: {e}"
             )
             self.log.debug("Send failure traceback:", exc_info=True)
-            return False, "send_failed"
+            return False, "send_failed", None
 
     # --------- TARGET ROOM HELPERS ---------
 

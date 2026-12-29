@@ -66,6 +66,7 @@ def make_row(**kw):
     base = {
         "room_id": "!room:hs",
         "name": "hook",
+        "revoked": False,
         "fmt": None,
         "msgtype": None,
         "msg_tpl": None,
