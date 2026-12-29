@@ -93,7 +93,6 @@ def render_guide_markdown(
 
 ### Discord / Discord互換サービス
 
-- URL: `POST {base}/<token>`
 - 形式: JSON または multipart/form-data
 - 対応: content、embeds、Components V2、poll、attachments、custom emoji
 - `?wait=true` を付けると作成されたイベント情報をJSONで返します
@@ -101,14 +100,12 @@ def render_guide_markdown(
 
 ### Slack
 
-- Slack Incoming Webhook URL: `POST {base}/<token>`
 - 形式: Block Kit `blocks` / 旧式 `attachments`
 - 対応: mrkdwn、rich_text、table、input、file、select、button
 - 返却: 成功時 `200 ok`
 
 ### GitHub
 
-- GitHub Payload URL: `POST {base}/<token>`
 - Content-Type: `application/json`
 - `X-GitHub-Event` からイベント種別を自動判定
 - GitHub標準WebhookはAuthorizationヘッダーを設定できないため、Path token URLを使用してください
@@ -117,14 +114,13 @@ def render_guide_markdown(
 
 ### Jira Cloud
 
-- Jira Cloud Webhook URL: `POST {base}/<token>`
 - 形式: Jira Cloud `webhookEvent` JSON
 - 対応: issue / comment / changelog / ADF description
 - 色はStatus基準（done=緑、in progress=青、blocked=黄、to do=灰、deleted=赤）
 
 ### Open WebUI
 
-- Open WebUI Event Webhook URL: `POST {base}/<token>`
+- Open WebUI のイベント通知を受信できます
 
 ### 汎用
 

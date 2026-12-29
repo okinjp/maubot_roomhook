@@ -61,6 +61,8 @@ def test_guide_markdown_contains_sections_endpoints_and_examples():
     assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira` | `openwebui`" in md
     assert "GitHub標準WebhookはAuthorizationヘッダーを設定できない" in md
     assert '"content": "Deploy finished"' in md
+    app_section = md.split("## アプリ別設定", 1)[1].split("## コマンド一覧", 1)[0]
+    assert "POST https://hooks.example/<token>" not in app_section
     for values in SETTING_VALUES.values():
         for value in values:
             assert value in md
