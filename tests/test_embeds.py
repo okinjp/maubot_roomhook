@@ -239,8 +239,8 @@ def test_temporary_preview_cards_send_all_variants():
         "m.notice",
     ))
     assert ok is True and err is None
-    assert len(client.sent) == 4
-    assert len(info["event_ids"]) == 4
+    assert len(client.sent) == 6
+    assert len(info["event_ids"]) == 6
     htmls = [c.formatted_body for _, c in client.sent]
     assert "Preview A:" in htmls[0]
     assert "<blockquote>" in htmls[0] and "data-mx-color=\"#FFC859\"" in htmls[0]
@@ -248,3 +248,22 @@ def test_temporary_preview_cards_send_all_variants():
     assert "line one<br>" in htmls[1]
     assert "Preview C:" in htmls[2]
     assert "Preview D:" in htmls[3]
+    assert "Preview E:" in htmls[4]
+    assert 'data-mx-color="#FFC859">Problem:</span>' in htmls[4]
+    assert "Preview F:" in htmls[5]
+    assert 'data-mx-bg-color="#FFC859">Problem:</span>' in htmls[5]
+
+    client2 = FakeClient()
+    p2 = make_plugin(client=client2)
+    p2._resolve_profile_for_message = profile
+    ok, err, info = asyncio.run(p2._send_preview_cards(
+        "!room:hs",
+        make_row(),
+        {
+            "embeds": [{"title": "Alert only"}],
+            "_preview_cards": "v2",
+        },
+        "m.notice",
+    ))
+    assert ok is True and err is None
+    assert len(client2.sent) == 2

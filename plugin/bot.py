@@ -2382,6 +2382,23 @@ class RoomWebhooksPlugin(Plugin):
             f'rel="noreferrer noopener"><span data-mx-color="{color}">{esc_title}</span></a>'
             if url else f'<span data-mx-color="{color}">{esc_title}</span>'
         )
+        first_word, _, rest_title = title.partition(" ")
+        first_esc = _escape_html(first_word)
+        rest_esc = _escape_html(rest_title)
+        space_html = " " if rest_title else ""
+        def _linked_title(inner_html: str) -> str:
+            if url:
+                return (
+                    f'<a href="{html.escape(html.unescape(url), quote=True)}" '
+                    f'rel="noreferrer noopener">{inner_html}</a>'
+                )
+            return inner_html
+        first_word_color = _linked_title(
+            f'<span data-mx-color="{color}">{first_esc}</span>{space_html}{rest_esc}'
+        )
+        first_word_bg = _linked_title(
+            f'<span data-mx-bg-color="{color}">{first_esc}</span>{space_html}{rest_esc}'
+        )
         variants = [
             (
                 "A: blockquote + color square + strong title",
@@ -2409,6 +2426,20 @@ class RoomWebhooksPlugin(Plugin):
             d_html,
             strip_embed_markers(d_md),
         ))
+        variants.append((
+            "E: A + first title word colored text",
+            f"<blockquote><p>{swatch}<strong>{first_word_color}</strong><br>\n"
+            f"{desc_html}</p></blockquote>",
+            f"{title}\n{desc}",
+        ))
+        variants.append((
+            "F: A + first title word colored background",
+            f"<blockquote><p>{swatch}<strong>{first_word_bg}</strong><br>\n"
+            f"{desc_html}</p></blockquote>",
+            f"{title}\n{desc}",
+        ))
+        if data.get("_preview_cards") == "v2":
+            variants = variants[-2:]
         try:
             prof_id, prof_dn, prof_av = await self._resolve_profile_for_message(row, data)
         except Exception:
