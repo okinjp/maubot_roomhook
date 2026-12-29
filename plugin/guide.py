@@ -88,7 +88,6 @@ def render_guide_markdown(
 
 - Bearer: `POST {base}/send` + `Authorization: Bearer <token>`
 - Path token: `POST {base}/<token>`
-- 旧互換: `POST {base}/hook/<token>`（互換用。新しい設定はPath tokenを推奨）
 
 ## アプリ別設定
 
