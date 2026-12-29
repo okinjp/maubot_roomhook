@@ -180,3 +180,56 @@ def test_move_usage_when_destination_or_name_missing():
     for args in ("kuma", DST, f"a b {DST}"):
         run(p._move_hook(evt(), args))
         assert p.replies[-1].startswith("Usage:")
+
+
+def test_move_when_source_or_destination_resolution_fails():
+    p = make_plugin(rows={(SRC, "kuma"): dict(HOOK)})
+
+    async def fail_first(evt, target):
+        return None
+
+    p._resolve_target_room = fail_first
+    run(p._move_hook(evt(), f"kuma {SRC} {DST}"))
+    assert p.replies == []
+
+    calls = {"n": 0}
+
+    async def fail_second(evt, target):
+        calls["n"] += 1
+        return SRC if calls["n"] == 1 else None
+
+    p._resolve_target_room = fail_second
+    run(p._move_hook(evt(), f"kuma {SRC} {DST}"))
+    assert p.replies == []
+
+
+def test_move_database_error_reports_failure():
+    p = make_plugin(members=BOTH, admin_in={SRC, DST}, rows={(SRC, "kuma"): dict(HOOK)})
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    p.database.execute = boom
+    run(p._move_hook(evt(), f"kuma {SRC} {DST}"))
+    assert "database error" in p.replies[-1]
+    assert (SRC, "kuma") in p.database.rows
+
+
+def test_move_revoked_hook_keeps_disabled_state():
+    p = make_plugin(
+        members=BOTH,
+        admin_in={SRC, DST},
+        rows={(SRC, "kuma"): {"revoked": True, "token_hash": "abc"}},
+    )
+    run(p._move_hook(evt(), f"kuma {SRC} {DST}"))
+    assert "still disabled" in p.replies[-1]
+
+
+def test_move_subcommand_wrapper_delegates_to_move_hook():
+    p = make_plugin(
+        members={(DST, BOT), (DST, USER)},
+        admin_in={SRC, DST},
+        rows={(SRC, "kuma"): dict(HOOK)},
+    )
+    run(type(p).webhook_move.__mb_func__(p, evt(room=SRC), f"kuma {DST}"))
+    assert "Moved hook" in p.replies[-1]

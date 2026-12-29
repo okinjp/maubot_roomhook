@@ -823,3 +823,123 @@ async def test_start_initializes_state_and_template_cache(monkeypatch):
     for i in range(130):
         p._get_template(f"template {i}")
     assert len(p._tpl_cache) <= 128
+
+
+# ---- guard and error paths ----
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("webhook_list", (None,)),
+        ("webhook_add", ("deploy #bad:hs",)),
+        ("webhook_save", ("deploy #bad:hs",)),
+        ("webhook_rotate", ("deploy #bad:hs",)),
+        ("webhook_revoke", ("deploy #bad:hs",)),
+        ("webhook_show", ("deploy #bad:hs",)),
+        ("webhook_delete", ("deploy #bad:hs",)),
+        ("webhook_set", ("deploy fmt markdown #bad:hs",)),
+        ("webhook_tpl", ("deploy reset #bad:hs",)),
+        ("webhook_profile_show", ("deploy #bad:hs",)),
+        ("webhook_profile_set", ("deploy NewName #bad:hs",)),
+        ("webhook_profile_reset", ("deploy #bad:hs",)),
+        ("webhook_profile_mode", ("deploy email_from #bad:hs",)),
+        ("webhook_profile_prefix", ("deploy on #bad:hs",)),
+        ("_webhook_perms", ("#bad:hs",)),
+    ],
+)
+async def test_commands_stop_when_target_resolution_fails(db, name, args):
+    p = make_plugin(db)
+
+    async def no_target(event, target):
+        return None
+
+    p._resolve_target_room = no_target
+    await call(p, name, evt(), *args)
+    assert p.client.messages == []
+    assert p.client.markdowns == []
+    assert p.client.notices == []
+
+
+async def test_commands_stop_when_admin_or_read_check_fails(db):
+    p = make_plugin(db)
+
+    async def resolved(event, target):
+        return OTHER
+
+    async def denied(event, room):
+        return False
+
+    p._resolve_target_room = resolved
+    p._check_admin_here = denied
+    p._check_read_access = denied
+
+    admin_cases = [
+        ("webhook_add", ("deploy",)),
+        ("webhook_save", ("deploy",)),
+        ("webhook_rotate", ("deploy",)),
+        ("webhook_revoke", ("deploy",)),
+        ("webhook_delete", ("deploy",)),
+        ("webhook_set", ("deploy fmt markdown",)),
+        ("webhook_tpl", ("deploy reset",)),
+        ("webhook_profile_set", ("deploy NewName",)),
+        ("webhook_profile_reset", ("deploy",)),
+        ("webhook_profile_mode", ("deploy email_from",)),
+        ("webhook_profile_prefix", ("deploy on",)),
+    ]
+    for name, args in admin_cases:
+        await call(p, name, evt(), *args)
+    for name, args in [
+        ("webhook_list", (None,)),
+        ("webhook_show", ("deploy",)),
+        ("webhook_profile_show", ("deploy",)),
+    ]:
+        await call(p, name, evt(), *args)
+
+    assert p.client.messages == []
+    assert p.client.markdowns == []
+    assert p.client.notices == []
+
+
+async def test_local_only_commands_block_remote_sender():
+    p = make_plugin(None)
+    remote = evt(sender="@remote:elsewhere")
+    calls = [
+        ("webhook_list", remote, (None,)),
+        ("webhook_show", remote, ("deploy",)),
+        ("webhook_profile_root", remote, ()),
+        ("webhook_profile_show", remote, ("deploy",)),
+        ("_webhook_perms", remote, (None,)),
+    ]
+    for name, event, args in calls:
+        await call(p, name, event, *args)
+    assert len(p.client.messages) == len(calls)
+    assert all("Only local users" in content.body for _, content in p.client.messages)
+
+
+async def test_reply_markdown_and_notice_helpers():
+    p = make_plugin(None)
+    await p._reply(evt(), "**bold**", markdown=True)
+    content = p.client.messages[-1][1]
+    assert content.formatted_body is not None
+    assert "<strong>bold</strong>" in content.formatted_body
+
+    await p._notice(ROOM, "plain notice")
+    assert p.client.notices[-1] == (ROOM, "plain notice")
+
+
+async def test_webhook_move_wrapper_reports_usage_on_empty_args():
+    p = make_plugin(None)
+    await call(p, "webhook_move", evt(), "")
+    assert "Usage:" in last_reply(p)
+
+
+async def test_tombstone_ignores_leave_failure(db):
+    p = make_plugin(db)
+    await seed_hook(db, room=ROOM, name="deploy")
+    p.client.fail_leave = True
+    event = SimpleNamespace(
+        room_id=ROOM, content=SimpleNamespace(replacement_room=OTHER)
+    )
+    await p.tombstone(event)
+    assert await get_hook(db, room=OTHER, name="deploy") is not None
+    assert any(text.startswith("Done.") for _, text in p.client.notices)
