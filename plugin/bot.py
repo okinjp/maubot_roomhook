@@ -4,6 +4,8 @@ from typing import Optional, Dict, Any, Tuple, List
 from urllib.parse import parse_qs, quote, urlsplit
 from email.utils import parseaddr
 from datetime import datetime, timezone
+from email.parser import BytesParser
+from email import policy as email_policy
 
 from aiohttp.web import Request, Response
 from aiohttp import hdrs, ClientTimeout
@@ -13,7 +15,8 @@ from maubot.handlers import command, event, web
 from mautrix.types import (
     RoomID, RoomAlias, UserID, EventType, MessageEventContent,
     PowerLevelStateEventContent, StateEvent, TextMessageEventContent, Format,
-    MemberStateEventContent, Membership
+    MemberStateEventContent, Membership,
+    MediaMessageEventContent, MessageType, FileInfo, ImageInfo, AudioInfo, VideoInfo
 )
 from mautrix.util.config import BaseProxyConfig, ConfigUpdateHelper
 from mautrix.errors import MNotFound
@@ -230,6 +233,94 @@ def format_embed_timestamp(raw: Any) -> str:
         return dt.strftime("%Y-%m-%d %H:%M UTC")
     except Exception:
         return s
+
+
+# ---- multipart attachments ----
+
+def sanitize_filename(name: Any) -> str:
+    base = re.split(r"[/\\]", str(name or ""))[-1]
+    base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
+    if base in ("", ".", ".."):
+        return "attachment"
+    return base[:255]
+
+
+def parse_multipart_payload(raw: bytes, content_type: str) -> Dict[str, Any]:
+    """Parse a Discord-style multipart/form-data webhook body."""
+    if not content_type:
+        raise ValueError("invalid_multipart")
+    header = (
+        f"Content-Type: {content_type}\r\n"
+        f"MIME-Version: 1.0\r\n\r\n"
+    ).encode("latin-1", "replace")
+    try:
+        msg = BytesParser(policy=email_policy.default).parsebytes(header + raw)
+    except Exception as e:
+        raise ValueError("invalid_multipart") from e
+    if not msg.is_multipart():
+        raise ValueError("invalid_multipart")
+
+    data: Dict[str, Any] = {}
+    payload_json_raw: Optional[str] = None
+    files: List[Dict[str, Any]] = []
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition") or ""
+        filename = part.get_filename()
+        payload = part.get_payload(decode=True) or b""
+        part_ctype = (part.get_content_type() or "application/octet-stream").strip().lower()
+        if filename is not None or str(name).startswith("files["):
+            files.append({
+                "filename": sanitize_filename(filename or name or "attachment"),
+                "content_type": part_ctype,
+                "data": payload,
+            })
+            continue
+        text = payload.decode("utf-8", errors="replace")
+        if name == "payload_json":
+            payload_json_raw = text
+        elif name:
+            data[str(name)] = text
+
+    if payload_json_raw is not None:
+        try:
+            parsed = json.loads(payload_json_raw or "{}")
+        except Exception:
+            parsed = {
+                "message": payload_json_raw,
+                "_raw": payload_json_raw,
+                "_parse_error": "invalid_payload_json",
+            }
+        if isinstance(parsed, dict):
+            merged = dict(parsed)
+            for key, value in data.items():
+                merged.setdefault(key, value)
+            data = merged
+        else:
+            data = {
+                "message": payload_json_raw,
+                "_raw": payload_json_raw,
+                "_json": parsed,
+            }
+    if files:
+        data["_files"] = files
+    return data
+
+
+def json_safe_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy a payload without raw attachment bytes for JSON/template output."""
+    out = dict(data)
+    files = out.get("_files")
+    if isinstance(files, list):
+        out["_files"] = [
+            {
+                "filename": f.get("filename"),
+                "content_type": f.get("content_type"),
+                "size": len(f.get("data") or b""),
+            }
+            for f in files
+            if isinstance(f, dict)
+        ]
+    return out
 
 
 # ---- tiny Markdown → HTML renderer (safe & minimal) ----
@@ -1702,8 +1793,19 @@ class RoomWebhooksPlugin(Plugin):
     # ---------------- web handlers ----------------
 
     async def _parse_body(self, req: Request, max_bytes: int = 0) -> Dict[str, Any]:
-        ctype = (req.headers.get("Content-Type") or "").lower()
+        raw_ctype = req.headers.get("Content-Type") or ""
+        ctype = raw_ctype.lower()
         raw = await read_body_limited(req, max_bytes)
+        if "multipart/form-data" in ctype:
+            try:
+                return parse_multipart_payload(raw, raw_ctype)
+            except ValueError:
+                text = raw.decode(errors="replace")
+                return {
+                    "message": text,
+                    "_raw": text,
+                    "_parse_error": "invalid_multipart",
+                }
         text = raw.decode(errors="replace")
 
         def _as_dict(parsed: Any) -> Dict[str, Any]:
@@ -2117,63 +2219,121 @@ class RoomWebhooksPlugin(Plugin):
             )
             fmt = "plaintext"
 
+        raw_files = data.get("_files")
+        files = [f for f in raw_files if isinstance(f, dict)] if isinstance(raw_files, list) else []
+        safe_data = json_safe_payload(data)
+        text_to_send: Optional[str] = None
+        text_fmt = fmt
+
         tpl_src = row["msg_tpl"]
         if tpl_src:
             try:
                 tpl = self._get_template(tpl_src)
-                rendered = tpl.render({"json": data, "data": data, "escape_md": escape_md})
+                rendered = tpl.render({"json": safe_data, "data": safe_data, "escape_md": escape_md})
             except Exception as e:
                 self.log.error(f"Template render error for {row['room_id']}/{row['name']}: {e}")
                 return False, "template_error"
-            chunks = self._capped_chunks(rendered)
-            for chunk in chunks:
-                ok, err = await self._send_profiled_content(room, row, chunk, fmt, msgtype, data, prefix_enabled)
+            text_to_send = rendered
+        elif bool(row.get("raw", False)):
+            raw_text = json.dumps(safe_data, ensure_ascii=False, indent=2)
+            text_to_send = f"**Data received**\n```\n{raw_text}\n```"
+            text_fmt = "markdown"
+        elif "html" in data and data["html"] is not None and fmt == "html":
+            text_to_send = str(data["html"])
+            text_fmt = "html"
+        else:
+            body, title = extract_message(data)
+            embeds_text = render_embeds(data.get("embeds"), fmt)
+            parts: List[str] = []
+            if body is not None and str(body).strip() != "":
+                text_out = str(body)
+                if title and fmt == "markdown":
+                    text_out = f"**{title}**\n{text_out}"
+                elif title and fmt == "plaintext":
+                    text_out = f"{title}\n{text_out}"
+                parts.append(text_out)
+            if embeds_text:
+                parts.append(embeds_text)
+            components_text = render_components(data.get("components"), fmt)
+            if components_text:
+                parts.append(components_text)
+            if parts:
+                text_to_send = "\n\n".join(parts)
+            elif not files:
+                raw_text = json.dumps(safe_data, ensure_ascii=False, indent=2)
+                text_to_send = f"**Data received**\n```\n{raw_text}\n```"
+                text_fmt = "markdown"
+
+        if text_to_send is not None:
+            for chunk in self._capped_chunks(text_to_send):
+                ok, err = await self._send_profiled_content(
+                    room, row, chunk, text_fmt, msgtype, data, prefix_enabled
+                )
                 if not ok:
                     return False, err
-            return True, None
-
-        if bool(row.get("raw", False)):
-            raw_text = json.dumps(data, ensure_ascii=False, indent=2)
-            md = f"**Data received**\n```\n{raw_text}\n```"
-            for chunk in self._capped_chunks(md):
-                ok, err = await self._send_profiled_content(room, row, chunk, "markdown", msgtype, data, prefix_enabled)
-                if not ok:
-                    return False, err
-            return True, None
-
-        if "html" in data and data["html"] is not None and fmt == "html":
-            ok, err = await self._send_profiled_content(room, row, str(data["html"]), "html", msgtype, data, prefix_enabled)
-            return (ok, err)
-
-        body, title = extract_message(data)
-        embeds_text = render_embeds(data.get("embeds"), fmt)
-        parts: List[str] = []
-        if body is not None and str(body).strip() != "":
-            text_out = str(body)
-            if title and fmt == "markdown":
-                text_out = f"**{title}**\n{text_out}"
-            elif title and fmt == "plaintext":
-                text_out = f"{title}\n{text_out}"
-            parts.append(text_out)
-        if embeds_text:
-            parts.append(embeds_text)
-        components_text = render_components(data.get("components"), fmt)
-        if components_text:
-            parts.append(components_text)
-        if parts:
-            combined = "\n\n".join(parts)
-            for chunk in self._capped_chunks(combined):
-                ok, err = await self._send_profiled_content(room, row, chunk, fmt, msgtype, data, prefix_enabled)
-                if not ok:
-                    return False, err
-            return True, None
-
-        raw_text = json.dumps(data, ensure_ascii=False, indent=2)
-        md = f"**Data received**\n```\n{raw_text}\n```"
-        for chunk in self._capped_chunks(md):
-            ok, err = await self._send_profiled_content(room, row, chunk, "markdown", msgtype, data, prefix_enabled)
+        if files:
+            ok, err = await self._send_attachments(room, row, files, data, prefix_enabled)
             if not ok:
                 return False, err
+        return True, None
+
+    async def _send_attachments(
+        self,
+        room: RoomID,
+        row: Dict[str, Any],
+        files: List[Dict[str, Any]],
+        data: Dict[str, Any],
+        prefix_enabled: bool,
+    ) -> Tuple[bool, Optional[str]]:
+        try:
+            prof_id, prof_dn, prof_av = await self._resolve_profile_for_message(row, data)
+        except Exception as e:
+            self.log.warning(
+                f"Profile resolution failed for {row.get('room_id')}/{row.get('name')}: "
+                f"{type(e).__name__}: {e}"
+            )
+            return False, "send_failed"
+
+        for f in files:
+            payload = f.get("data")
+            if not isinstance(payload, (bytes, bytearray)):
+                continue
+            raw = bytes(payload)
+            filename = sanitize_filename(f.get("filename"))
+            ctype = str(f.get("content_type") or "application/octet-stream").split(";", 1)[0].strip().lower()
+            if not ctype:
+                ctype = "application/octet-stream"
+            if ctype.startswith("image/"):
+                media_type, info_cls = MessageType.IMAGE, ImageInfo
+            elif ctype.startswith("audio/"):
+                media_type, info_cls = MessageType.AUDIO, AudioInfo
+            elif ctype.startswith("video/"):
+                media_type, info_cls = MessageType.VIDEO, VideoInfo
+            else:
+                media_type, info_cls = MessageType.FILE, FileInfo
+            try:
+                mxc = str(await self.client.upload_media(raw, mime_type=ctype, filename=filename))
+                mec = MediaMessageEventContent(
+                    msgtype=media_type,
+                    body=filename,
+                    url=mxc,
+                    filename=filename,
+                    info=info_cls(mimetype=ctype, size=len(raw)),
+                )
+                mec["com.beeper.per_message_profile"] = {
+                    "id": prof_id,
+                    "displayname": prof_dn,
+                    "avatar_url": prof_av,
+                    "has_fallback": bool(prefix_enabled),
+                }
+                await self.client.send_message(room, mec)
+            except Exception as e:
+                self.log.warning(
+                    f"Attachment send failed for {row.get('room_id')}/{row.get('name')}: "
+                    f"{type(e).__name__}: {e}"
+                )
+                self.log.debug("Attachment failure traceback:", exc_info=True)
+                return False, "send_failed"
         return True, None
 
     async def _send_profiled_content(
