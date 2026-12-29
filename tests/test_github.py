@@ -147,7 +147,7 @@ def test_github_pull_request_states_and_fields():
     fields = {f["name"]: f["value"] for f in card.fields}
     assert fields["State"] == "merged"
     assert fields["Branches"] == "`bob:feat` → `o:main`"
-    assert fields["Labels"] == "enhancement, ready"
+    assert fields["Labels"] == "- enhancement\n- ready"
     assert fields["Author"] == "[bob](https://github.com/bob)"
 
     opened = dict(payload, action="opened")
@@ -178,7 +178,7 @@ def test_github_issues_and_issue_comment_cards():
     assert card.author == {"name": "carol", "url": "https://github.com/carol"}
     fields = {f["name"]: f["value"] for f in card.fields}
     assert fields["State"] == "open"
-    assert fields["Labels"] == "bug"
+    assert fields["Labels"] == "- bug"
 
     comment_payload = {
         "action": "created",
@@ -242,7 +242,7 @@ def test_github_release_and_actions_checks_cards():
     assert fields2["Status"] == "completed"
     assert fields2["Conclusion"] == "success"
     assert fields2["Trigger"] == "push"
-    assert fields2["Pull requests"] == "[#7](https://github.com/o/r/pull/7)"
+    assert fields2["Pull requests"] == "- [#7](https://github.com/o/r/pull/7)"
 
     check_payload = {
         "action": "completed",
