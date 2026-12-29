@@ -1,11 +1,11 @@
-import time, json, hashlib, secrets, jinja2, re, html
+import asyncio, ipaddress, socket, time, json, hashlib, secrets, jinja2, re, html
 from jinja2.sandbox import SandboxedEnvironment
 from typing import Optional, Dict, Any, Tuple, List
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlsplit
 from email.utils import parseaddr
 
 from aiohttp.web import Request, Response
-from aiohttp import hdrs
+from aiohttp import hdrs, ClientTimeout
 
 from maubot import Plugin, PluginWebApp, MessageEvent
 from maubot.handlers import command, event, web
@@ -86,6 +86,16 @@ def room_version_int(rv: Any) -> int:
 # "message" (generic), "text" (Slack-compatible), "msg" (Uptime Kuma),
 # "content" (Discord-compatible), "body" (Apprise, email gateways).
 MESSAGE_KEYS = ("message", "text", "msg", "content", "body")
+
+AVATAR_MAX_BYTES = 512 * 1024
+AVATAR_CACHE_MAX = 2000
+AVATAR_ALLOWED_TYPES = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
 
 def extract_message(data: Dict[str, Any]) -> Tuple[Optional[Any], Optional[str]]:
     """Find the human-readable message in a webhook payload.
@@ -384,6 +394,9 @@ class RoomWebhooksPlugin(Plugin):
         self._rate: Dict[str, Tuple[float, float]] = {}
         # room_id -> creator info from the immutable m.room.create event
         self._create_cache: Dict[str, Dict[str, Any]] = {}
+        # avatar URL hash -> mxc URI / per-URL fetch locks
+        self._avatar_cache: Dict[str, str] = {}
+        self._avatar_locks: Dict[str, asyncio.Lock] = {}
         self.log.info(f"Webhook base URL: {self.webapp_url}")
 
     def _get_template(self, src: str) -> jinja2.Template:
@@ -1502,12 +1515,163 @@ class RoomWebhooksPlugin(Plugin):
             return False, "rate_limited"
         return await self._render_and_send(row, data)
 
-    def _resolve_profile_for_message(self, row: Dict[str, Any], data: Dict[str, Any]) -> Tuple[str, str, str]:
+    async def _validate_avatar_url(self, url: str) -> bool:
+        try:
+            parsed = urlsplit(url)
+        except Exception:
+            return False
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        try:
+            port = parsed.port or 443
+        except ValueError:
+            return False
+        if port != 443:
+            return False
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(
+                parsed.hostname, port, type=socket.SOCK_STREAM
+            )
+        except Exception:
+            return False
+        if not infos:
+            return False
+        for info in infos:
+            addr = info[4][0]
+            if "%" in addr:
+                addr = addr.split("%", 1)[0]
+            try:
+                ip = ipaddress.ip_address(addr)
+            except ValueError:
+                return False
+            if not ip.is_global:
+                return False
+        return True
+
+    async def _get_cached_avatar(self, url_hash: str) -> Optional[str]:
+        cached = self._avatar_cache.get(url_hash)
+        if cached:
+            return cached
+        try:
+            row = await self.database.fetchrow(
+                "SELECT mxc_url FROM avatar_cache WHERE url_hash=$1", url_hash
+            )
+        except Exception as e:
+            self.log.debug(f"Avatar cache lookup failed: {e}")
+            return None
+        if row:
+            mxc = row["mxc_url"]
+            if isinstance(mxc, str) and mxc.startswith("mxc://"):
+                self._avatar_cache[url_hash] = mxc
+                return mxc
+        return None
+
+    async def _store_cached_avatar(self, url_hash: str, mxc: str) -> None:
+        if len(self._avatar_cache) >= 5000:
+            self._avatar_cache.clear()
+        self._avatar_cache[url_hash] = mxc
+        try:
+            await self.database.execute(
+                "INSERT INTO avatar_cache (url_hash, mxc_url, created_ts) "
+                "VALUES ($1, $2, $3) "
+                "ON CONFLICT(url_hash) DO UPDATE SET "
+                "mxc_url=EXCLUDED.mxc_url, created_ts=EXCLUDED.created_ts",
+                url_hash, mxc, now_ms(),
+            )
+            cnt = await self.database.fetchrow("SELECT COUNT(*) AS c FROM avatar_cache")
+            count = int(cnt["c"]) if cnt else 0
+            if count > AVATAR_CACHE_MAX:
+                await self.database.execute(
+                    "DELETE FROM avatar_cache WHERE url_hash IN ("
+                    "SELECT url_hash FROM avatar_cache ORDER BY created_ts ASC LIMIT $1)",
+                    count - (AVATAR_CACHE_MAX - 500),
+                )
+        except Exception as e:
+            self.log.debug(f"Avatar cache store failed: {e}")
+
+    async def _resolve_avatar_url(self, url: str) -> str:
+        url = (url or "").strip()
+        if url.startswith("mxc://"):
+            return url
+        if not url.startswith("https://") or self.http is None:
+            return ""
+        url_hash = sha256_hex(url)
+        cached = await self._get_cached_avatar(url_hash)
+        if cached:
+            return cached
+        if len(self._avatar_locks) >= 2000:
+            self._avatar_locks.clear()
+        lock = self._avatar_locks.setdefault(url_hash, asyncio.Lock())
+        async with lock:
+            cached = await self._get_cached_avatar(url_hash)
+            if cached:
+                return cached
+            if not await self._validate_avatar_url(url):
+                self.log.warning("Rejected avatar URL (must be public HTTPS on port 443)")
+                return ""
+            try:
+                timeout = ClientTimeout(total=10)
+                headers = {"User-Agent": "maubot-roomhook/0.4.4"}
+                async with self.http.get(
+                    url, timeout=timeout, allow_redirects=False, headers=headers
+                ) as resp:
+                    if resp.status != 200:
+                        self.log.warning(f"Avatar fetch failed: HTTP {resp.status}")
+                        return ""
+                    ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                    ext = AVATAR_ALLOWED_TYPES.get(ctype)
+                    if not ext:
+                        self.log.warning(f"Avatar fetch rejected content type: {ctype or 'unknown'}")
+                        return ""
+                    if resp.content_length is not None and resp.content_length > AVATAR_MAX_BYTES:
+                        self.log.warning("Avatar fetch rejected: image too large")
+                        return ""
+                    chunks: List[bytes] = []
+                    total = 0
+                    async for chunk in resp.content.iter_chunked(16384):
+                        total += len(chunk)
+                        if total > AVATAR_MAX_BYTES:
+                            self.log.warning("Avatar fetch rejected: image too large")
+                            return ""
+                        chunks.append(chunk)
+                    data = b"".join(chunks)
+                    if not data:
+                        return ""
+                mxc = str(await self.client.upload_media(
+                    data,
+                    mime_type=ctype,
+                    filename=f"avatar-{url_hash[:12]}.{ext}",
+                ))
+            except Exception as e:
+                self.log.warning(f"Avatar fetch/upload failed: {type(e).__name__}: {e}")
+                return ""
+            if not mxc.startswith("mxc://"):
+                self.log.warning("Avatar upload returned an invalid URI")
+                return ""
+            await self._store_cached_avatar(url_hash, mxc)
+            return mxc
+
+    async def _resolve_profile_for_message(self, row: Dict[str, Any], data: Dict[str, Any]) -> Tuple[str, str, str]:
         label = (row.get("label") or row.get("name") or "").strip()
         stored_display = (row.get("displayname") or label or "").strip()
         stored_avatar = (row.get("avatar_url") or "").strip()
         profile_mode = (row.get("profile_mode") or "static").strip().lower()
         hook_name = (row.get("name") or "").strip()
+
+        # Discord-style webhook fields (also usable by Slack-style payloads).
+        if isinstance(data, dict):
+            discord_username = data.get("username")
+            if isinstance(discord_username, str) and discord_username.strip():
+                uname = trim_utf8_bytes(discord_username.strip(), 255)
+                stored_display = uname
+                label = uname
+            discord_avatar = data.get("avatar_url")
+            if not (isinstance(discord_avatar, str) and discord_avatar.strip()):
+                discord_avatar = data.get("icon_url")
+            if isinstance(discord_avatar, str) and discord_avatar.strip():
+                stored_avatar = discord_avatar.strip()
 
         pr = data.get("_profile") if isinstance(data, dict) else None
         if isinstance(pr, dict):
@@ -1518,7 +1682,7 @@ class RoomWebhooksPlugin(Plugin):
                 stored_display = str(o_dn).strip()
             if o_id:
                 label = str(o_id).strip()
-            if o_av and isinstance(o_av, str) and o_av.startswith("mxc://"):
+            if o_av and isinstance(o_av, str):
                 stored_avatar = o_av.strip()
 
         if profile_mode == "email_from":
@@ -1550,7 +1714,7 @@ class RoomWebhooksPlugin(Plugin):
 
         final_id = trim_utf8_bytes(label or hook_name or "hook", 255)
         final_dn = trim_utf8_bytes(stored_display or final_id, 255)
-        final_av = stored_avatar if stored_avatar.startswith("mxc://") else ""
+        final_av = await self._resolve_avatar_url(stored_avatar) if stored_avatar else ""
         return final_id, final_dn, final_av
 
     @staticmethod
@@ -1700,7 +1864,7 @@ class RoomWebhooksPlugin(Plugin):
         prefix_enabled: bool,
     ) -> Tuple[bool, Optional[str]]:
         try:
-            prof_id, prof_dn, prof_av = self._resolve_profile_for_message(row, data)
+            prof_id, prof_dn, prof_av = await self._resolve_profile_for_message(row, data)
             plain, html_body = self._build_plain_and_html(prof_dn, content, fmt, prefix_enabled)
 
             mec = TextMessageEventContent(

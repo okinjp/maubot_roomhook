@@ -100,3 +100,14 @@ async def upgrade_v7(conn: Connection, scheme: Scheme) -> None:
     # in (mgmt room), which may differ from the hook's target room. `save`
     # needs to know where to redact.
     await _add_column(conn, scheme, "room_hooks", "last_token_room_id TEXT")
+
+
+@upgrade_table.register(description="Cache uploaded avatar images by source URL hash")
+async def upgrade_v8(conn: Connection, scheme: Scheme) -> None:
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS avatar_cache (
+            url_hash TEXT PRIMARY KEY,
+            mxc_url TEXT NOT NULL,
+            created_ts BIGINT NOT NULL
+        )
+    """)
