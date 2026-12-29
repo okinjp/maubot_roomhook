@@ -962,3 +962,80 @@ async def test_tombstone_ignores_leave_failure(db):
     await p.tombstone(event)
     assert await get_hook(db, room=OTHER, name="deploy") is not None
     assert any(text.startswith("Done.") for _, text in p.client.notices)
+
+
+async def test_webhook_add_with_parser_and_app_endpoint_guide(db, monkeypatch):
+    monkeypatch.setattr(botmod.secrets, "token_urlsafe", lambda n: TOKEN)
+    p = make_plugin(db)
+    await call(p, "webhook_add", evt(), "deploy github")
+    row = await get_hook(db, name="deploy")
+    assert row["parser"] == "github"
+    md = last_markdown(p)
+    assert "GitHub Payload URL" in md
+    assert "https://hooks.example/" + TOKEN in md
+    assert "X-GitHub-Event" in md
+    assert "Authorization: Bearer " + TOKEN in md
+    assert "Webhook created: `deploy`" in md
+
+    p2 = make_plugin(db)
+    await call(p2, "webhook_add", evt(), "slackhook slack")
+    md2 = last_markdown(p2)
+    assert "Slack Incoming Webhook URL" in md2
+    assert "200 ok" in md2
+
+    p3 = make_plugin(db)
+    await call(p3, "webhook_add", evt(), "jirahook jira")
+    assert "Jira Cloud Webhook URL" in last_markdown(p3)
+
+    p4 = make_plugin(db)
+    await call(p4, "webhook_add", evt(), "discordhook discord")
+    md4 = last_markdown(p4)
+    assert "Discord-compatible URL" in md4
+    assert "?wait=true" in md4
+
+    p5 = make_plugin(db)
+    await call(p5, "webhook_add", evt(), "autohook")
+    md5 = last_markdown(p5)
+    assert "App URLs (path token)" in md5
+    assert "Slack Incoming Webhook URL" in md5
+    assert "GitHub Payload URL" in md5
+    assert "Jira Cloud Webhook URL" in md5
+    assert "Discord-compatible" in md5
+
+    p6 = make_plugin(db)
+    await call(p6, "webhook_add", evt(), "badhook bogus")
+    assert "Invalid parser" in last_reply(p6)
+
+
+async def test_webhook_add_parser_with_target_room_and_existing_row(db, monkeypatch):
+    monkeypatch.setattr(botmod.secrets, "token_urlsafe", lambda n: TOKEN)
+    p = make_plugin(db)
+
+    async def member(room_id, user):
+        return "join" if room_id == OTHER else "leave"
+
+    p._get_membership = member
+    await call(p, "webhook_add", evt(), f"remote github {OTHER}")
+    row = await get_hook(db, room=OTHER, name="remote")
+    assert row["parser"] == "github"
+    assert "GitHub Payload URL" in last_markdown(p)
+
+    # Recreating a revoked hook without parser keeps the stored parser.
+    await call(p, "webhook_revoke", evt(), f"remote {OTHER}")
+    await call(p, "webhook_add", evt(), f"remote {OTHER}")
+    row = await get_hook(db, room=OTHER, name="remote")
+    assert row["parser"] == "github"
+    assert "GitHub Payload URL" in last_markdown(p)
+
+
+async def test_webhook_help_is_concise_quick_guide():
+    p = make_plugin(None)
+    await call(p, "webhook_help", evt())
+    md = p.client.markdowns[-1][1]
+    assert "Per-room webhooks — クイックガイド" in md
+    assert "!webhook add <name> [parser]" in md
+    assert "!webhook save <name>" in md
+    assert "Discord / Slack / GitHub / Jira / 汎用" in md
+    assert "https://hooks.example/send" in md
+    assert "https://hooks.example/<token>" in md
+    assert "!webhook set" in md

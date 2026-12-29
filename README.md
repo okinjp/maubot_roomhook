@@ -3,6 +3,46 @@ A maubot plugin for room specific webhooks configurable from any room, with poss
 
 There are already maubot webhook plugins, but I could mainly find versions that predominantly think that the maubot admin is the only user of the webhooks (with auth and all defined here, and no !help dialogue with the clients). But I wanted to have a webhook bot that my server's users can set up themselves, with authentication and all per room with just talking to the webhook bot. So that is what I have tried to do here!
 
+### クイックガイド
+
+1. ボットを対象ルームに招待
+2. `!webhook add <名前> [parser]` でフックを作成（URLとトークンが一度だけ表示されます）
+3. `!webhook save <名前>` でトークン投稿を削除
+4. 外部サービスに、追加時に表示されたアプリ用URLを設定
+5. 確認は `!webhook show <名前>`、再発行は `!webhook rotate <名前>`、停止は `!webhook revoke <名前>`、削除は `!webhook delete <名前>`
+6. コマンド一覧は `!webhook help`
+
+対応形式: Discord / Slack / GitHub / Jira / 汎用。
+`parser` は `auto|discord|slack|github|jira|generic` を指定できます（省略時は `auto`）。
+
+- Path URL: `https://<host>/webhook/roomhook/<token>`
+- Bearer: `POST https://<host>/webhook/roomhook/send` + `Authorization: Bearer <token>`
+
+追加時の表示例:
+
+```text
+🔗 Webhook created: `deploy`
+
+Token (shown once): `AbC123...`
+Run `!webhook save deploy` to store and redact this message.
+
+Generic (Bearer):
+POST https://matrix.example/webhook/roomhook/send
+Authorization: Bearer AbC123...
+Body: { "message": "hi" }
+
+App URLs (path token): POST https://matrix.example/webhook/roomhook/AbC123...
+- Discord-compatible: same URL (?wait=true optional)
+- Slack Incoming Webhook URL: same URL (200 ok)
+- GitHub Payload URL: same URL (Content-Type: application/json)
+- Jira Cloud Webhook URL: same URL
+
+Parser: `auto`
+```
+
+`parser=github` などを指定すると、GitHub Payload URL / Slack Incoming Webhook URL / Jira Cloud Webhook URL / Discord-compatible URL の専用ガイドと注意事項が表示されます。
+
+
 Code is not beatiful, but it seems to work (but all functions are not battle tested yet..)
 
 So this bot will allow you to;

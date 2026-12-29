@@ -1500,32 +1500,93 @@ class RoomWebhooksPlugin(Plugin):
             markdown=True,
         )
 
+    _WEBHOOK_PARSERS = ("auto", "generic", "discord", "slack", "github", "jira")
+
+    def _endpoint_urls(self, token: str) -> Tuple[str, str]:
+        return f"{self.webapp_url}send", f"{self.webapp_url}{token}"
+
+    def _app_endpoint_lines(self, url_path: str, parser: str) -> List[str]:
+        parser = (parser or "auto").lower()
+        if parser == "auto":
+            return [
+                f"**App URLs (path token):** `POST {url_path}`",
+                "- Discord-compatible: same URL (`?wait=true` optional)",
+                "- Slack Incoming Webhook URL: same URL (`200 ok`)",
+                "- GitHub Payload URL: same URL (`Content-Type: application/json`)",
+                "- Jira Cloud Webhook URL: same URL",
+            ]
+        if parser == "discord":
+            return [
+                "**Discord-compatible URL:**",
+                f"`{url_path}`",
+                "- embeds / Components V2 / poll / attachments",
+                "- Optional: `?wait=true`",
+            ]
+        if parser == "slack":
+            return [
+                "**Slack Incoming Webhook URL:**",
+                f"`{url_path}`",
+                "- Block Kit / attachments",
+                "- Response: `200 ok`",
+            ]
+        if parser == "github":
+            return [
+                "**GitHub Payload URL:**",
+                f"`{url_path}`",
+                "- Content type: `application/json`",
+                "- `X-GitHub-Event` auto-detected",
+                "- Secret: leave empty",
+            ]
+        if parser == "jira":
+            return [
+                "**Jira Cloud Webhook URL:**",
+                f"`{url_path}`",
+                "- issue/comment events + ADF supported",
+            ]
+        return [
+            "**Path endpoint:**",
+            f"`POST {url_path}`",
+        ]
+
+    def _token_message(self, name: str, token: str, parser: str, *, created: bool = True) -> str:
+        url_send, url_path = self._endpoint_urls(token)
+        parser = (parser or "auto").lower()
+        title = f"🔗 **Webhook created: `{name}`**" if created else f"🔁 **New token for `{name}`**"
+        lines = [title, ""]
+        lines.append(f"**Token (shown once):** `{token}`")
+        lines.append(f"_Run `!webhook save {name}` to store and **redact** this message._")
+        lines.append("")
+        lines.append("**Generic (Bearer):**")
+        lines.append(f"`POST {url_send}`")
+        lines.append(f"`Authorization: Bearer {token}`")
+        lines.append("Body: `{ \"message\": \"hi\" }`")
+        lines.append("")
+        lines.extend(self._app_endpoint_lines(url_path, parser))
+        lines.append("")
+        lines.append(f"**Parser:** `{parser}`")
+        lines.append(f"Change with `!webhook set {name} parser discord|slack|github|jira|generic|auto`")
+        return "\n".join(lines)
+
     @webhook.subcommand(name="help", help="Show help")
     async def webhook_help(self, evt: MessageEvent) -> None:
         if not await self._require_local_cmd(evt):
             return
+        base = str(self.webapp_url).rstrip("/")
         text = (
-            "**Per-room webhooks**\n\n"
-            "- `!webhook list [!room|#alias]` — List hooks\n"
-            "- `!webhook add <name> [!room|#alias]` — Create a hook and show token (one-time display)\n"
-            "- `!webhook save <name> [!room|#alias]` — Redact the token message\n"
-            "- `!webhook rotate <name> [!room|#alias]` — Rotate token\n"
-            "- `!webhook revoke <name> [!room|#alias]` — Disable the hook\n"
-            "- `!webhook show <name> [!room|#alias]` — Show endpoints without token\n"
-            "- `!webhook delete <name> [!room|#alias]` — Delete a hook\n"
-            "- `!webhook move <name> [!from|#alias] <!to|#alias>` — Move a hook to another room (token unchanged)\n"
-            "- `!webhook set <name> <fmt|type|raw|parser> <value> [!room|#alias]` — Per-hook fmt/type/raw\n"
-            "- `!webhook tpl <name> reset|message <code> [!room|#alias]` — Manage Jinja template\n"
-            "- `!webhook profile show <name> [!room|#alias]` — Show per-hook profile\n"
-            "- `!webhook profile set <name> <displayname> [mxc://…] [!room|#alias]` — Set display/avatar\n"
-            "- `!webhook profile reset <name> [!room|#alias]` — Reset to label/no avatar\n"
-            "- `!webhook profile mode <name> <static|email_from> [!room|#alias]` — Profile mode\n"
-            "- `!webhook profile prefix <name> <on|off> [!room|#alias]` — Toggle inline fallback prefix\n\n"
-            "**HTTP**\n"
-            "- `POST /send` with `Authorization: Bearer <token>` and JSON `{ \"message\": \"hi\" }`\n"
-            "- Recognized message fields: `message`, `text`, `msg`, `content`, `body` (+ optional `title`); anything else is posted as raw JSON\n"
-            "- Or: `POST /<token>` (path token; legacy `/hook/<token>` still works)\n"
-            "- Optional per-request profile override: `\"_profile\": {\"id\":\"…\",\"displayname\":\"…\",\"avatar_url\":\"mxc://…\"}`\n"
+            "**Per-room webhooks — クイックガイド**\n\n"
+            "1. `!webhook add <name> [parser]` — URLとトークンを表示（一度だけ）\n"
+            "2. `!webhook save <name>` — トークン投稿を削除\n"
+            "3. 外部サービスに表示されたURLを設定\n"
+            "4. `!webhook show <name>` — URL確認（トークンなし）\n"
+            "5. `!webhook rotate <name>` — トークン再発行 / `revoke` 停止 / `delete` 削除\n\n"
+            "**対応形式**\n"
+            "- Discord / Slack / GitHub / Jira / 汎用（`parser` で指定、既定は自動判定）\n"
+            f"- Path URL: `{base}/<token>`\n"
+            f"- Bearer: `POST {base}/send` + `Authorization: Bearer <token>`\n\n"
+            "**管理**\n"
+            "- `!webhook list` / `move` / `perms`\n"
+            "- `!webhook set <name> <fmt|type|raw|parser> <value>`\n"
+            "- `!webhook tpl` / `!webhook profile ...`\n"
         )
         await self._notice(evt.room_id, text, markdown=True)
 
@@ -1552,18 +1613,25 @@ class RoomWebhooksPlugin(Plugin):
             await self._notice(evt.room_id, "\n".join(lines), markdown=True)
 
     # ---- add ----
-    @webhook.subcommand(name="add", help="Create a new hook: !webhook add <name> [!room|#alias]")
+    @webhook.subcommand(name="add", help="Create a new hook: !webhook add <name> [parser] [!room|#alias]")
     @command.argument("args", required=True, pass_raw=True)
     async def webhook_add(self, evt: MessageEvent, args: str) -> None:
         parts = args.split()
         if not parts:
-            await self._reply(evt, "Usage: `!webhook add <name> [!room|#alias]`")
+            await self._reply(evt, "Usage: `!webhook add <name> [parser] [!room|#alias]`")
             return
         parts2, target = self._maybe_peel_target(parts)
         if not parts2:
-            await self._reply(evt, "Usage: `!webhook add <name> [!room|#alias]`")
+            await self._reply(evt, "Usage: `!webhook add <name> [parser] [!room|#alias]`")
             return
         name = parts2[0]
+        parser_opt: Optional[str] = None
+        if len(parts2) > 1:
+            cand = parts2[1].lower()
+            if cand not in self._WEBHOOK_PARSERS:
+                await self._reply(evt, "Invalid parser: use `auto|generic|discord|slack|github|jira`")
+                return
+            parser_opt = cand
         if not HOOK_NAME_RE.match(name):
             await self._reply(evt, "Invalid name: use 1–64 characters from `a-z A-Z 0-9 . _ -`.")
             return
@@ -1578,7 +1646,8 @@ class RoomWebhooksPlugin(Plugin):
         tok_h = sha256_hex(tok)
 
         row = await self.database.fetchrow(
-            "SELECT revoked FROM room_hooks WHERE room_id=$1 AND name=$2", rid_s, name
+            "SELECT revoked, COALESCE(parser, 'auto') AS parser FROM room_hooks WHERE room_id=$1 AND name=$2",
+            rid_s, name
         )
         if row and not row["revoked"]:
             await self._reply(evt, "Hook already exists. Use `!webhook rotate <name>` or `!webhook show <name>`.")
@@ -1591,31 +1660,21 @@ class RoomWebhooksPlugin(Plugin):
                        raw=FALSE, fmt=NULL, msgtype=NULL, msg_tpl=NULL,
                        label=COALESCE(label, $6), displayname=COALESCE(displayname, $6),
                        avatar_url=COALESCE(avatar_url, ''), profile_mode=COALESCE(profile_mode, 'static'),
-                       profile_prefix_fallback=COALESCE(profile_prefix_fallback, TRUE)
+                       profile_prefix_fallback=COALESCE(profile_prefix_fallback, TRUE),
+                       parser=COALESCE($7, parser, 'auto')
                  WHERE room_id=$4 AND name=$5
-            """, tok_h, str(evt.sender), now_ms(), rid_s, name, name)
+            """, tok_h, str(evt.sender), now_ms(), rid_s, name, name, parser_opt)
         else:
             await self.database.execute("""
                 INSERT INTO room_hooks (
                     room_id, name, token_hash, revoked, created_by, created_ts, rotation,
-                    label, displayname, avatar_url, profile_mode, profile_prefix_fallback
+                    label, displayname, avatar_url, profile_mode, profile_prefix_fallback, parser
                 )
-                VALUES ($1, $2, $3, FALSE, $4, $5, 1, $2, $2, '', 'static', TRUE)
-            """, rid_s, name, tok_h, str(evt.sender), now_ms())
+                VALUES ($1, $2, $3, FALSE, $4, $5, 1, $2, $2, '', 'static', TRUE, $6)
+            """, rid_s, name, tok_h, str(evt.sender), now_ms(), parser_opt or "auto")
 
-        url_send = f"{self.webapp_url}send"
-        url_path = f"{self.webapp_url}{tok}"
-        text = (
-            "🔗 **Webhook created**\n\n"
-            f"**Primary (Bearer):**\n"
-            f"`POST {url_send}`\n"
-            f"Header: `Authorization: Bearer {tok}`\n"
-            "Body (JSON): `{ \"message\": \"hi\" }`\n\n"
-            f"**Simple (path token):**\n"
-            f"`POST {url_path}`\n\n"
-            f"**Token is shown only now:** `{tok}`\n"
-            f"_Run `!webhook save {name}` to store and **redact** this message._"
-        )
+        effective_parser = parser_opt or (row["parser"] if row and row.get("parser") else "auto")
+        text = self._token_message(name, tok, effective_parser, created=True)
         ev_id = await self._notice(evt.room_id, text, markdown=True)
 
         await self.database.execute("""
@@ -1679,7 +1738,8 @@ class RoomWebhooksPlugin(Plugin):
         tok = secrets.token_urlsafe(24)
         tok_h = sha256_hex(tok)
         row = await self.database.fetchrow("""
-            SELECT revoked FROM room_hooks WHERE room_id=$1 AND name=$2
+            SELECT revoked, COALESCE(parser, 'auto') AS parser
+              FROM room_hooks WHERE room_id=$1 AND name=$2
         """, rid_s, name)
         if not row or row["revoked"]:
             await self._reply(evt, "No active hook. Run `!webhook add <name>` first.")
@@ -1690,15 +1750,9 @@ class RoomWebhooksPlugin(Plugin):
              WHERE room_id=$4 AND name=$5
         """, tok_h, str(evt.sender), now_ms(), rid_s, name)
 
-        url_send = f"{self.webapp_url}send"
-        url_path = f"{self.webapp_url}{tok}"
         ev_id = await self._notice(
             evt.room_id,
-            f"🔁 New token for **{name}**\n\n"
-            f"Bearer: `POST {url_send}` (Authorization: Bearer {tok})\n"
-            f"Path:   `POST {url_path}`\n\n"
-            f"**Token is shown only now:** `{tok}`\n"
-            f"Run `!webhook save {name}` to redact.",
+            self._token_message(name, tok, row["parser"] or "auto", created=False),
             markdown=True,
         )
         await self.database.execute("""
@@ -1765,12 +1819,14 @@ class RoomWebhooksPlugin(Plugin):
         url_send = f"{self.webapp_url}send"
         url_path = f"{self.webapp_url}<token>"
         parser_name = row["parser"] if row else "auto"
+        app_lines = "\n".join(self._app_endpoint_lines(url_path, parser_name))
         await self._notice(
             evt.room_id,
             f"**{name}**\n"
             f"- Bearer: `POST {url_send}` with `Authorization: Bearer <token>`\n"
             f"- Path:   `POST {url_path}`\n"
-            f"- Parser: `{parser_name}`",
+            f"- Parser: `{parser_name}`\n"
+            f"{app_lines}",
             markdown=True,
         )
 
