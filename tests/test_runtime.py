@@ -64,12 +64,18 @@ def test_plugin_config_copies_all_known_keys_from_base():
         "remote_media_max_height",
         "remote_media_display_max_width",
         "remote_media_display_max_height",
+        "health_enabled",
+        "health_cache_seconds",
+        "health_matrix_timeout",
     ):
         assert key in cfg, key
     assert cfg["message_format"] == "markdown"
     assert cfg["pl_required"] == 50
     assert cfg["fetch_remote_media"] is True
     assert cfg["remote_media_display_max_width"] == 480
+    assert cfg["health_enabled"] is True
+    assert cfg["health_cache_seconds"] == 5
+    assert cfg["health_matrix_timeout"] == 3
     assert len(saved) == 1
 
 

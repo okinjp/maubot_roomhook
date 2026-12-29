@@ -49,6 +49,7 @@ def test_guide_markdown_contains_sections_endpoints_and_examples():
         "## コマンド一覧",
         "## parser の種類",
         "## リクエスト例",
+        "## ヘルスチェック",
         "## セキュリティと注意",
     ):
         assert heading in md

@@ -1,0 +1,194 @@
+zabbix_export:
+  version: '6.0'
+  date: '2026-12-29T12:00:00Z'
+  groups:
+  - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+    name: Templates/Applications
+  templates:
+  - uuid: b629d1bf07c35e37b61e92c0ef52b680
+    template: 'Webhook Bot Health'
+    name: 'Webhook Bot Health'
+    description: |-
+      Matrix maubot room webhook plugin (vibb.me.roomwebhooks) の死活監視テンプレート。
+      GET /health の JSON を監視し、プラグイン・DB・Matrix接続の状態を確認します。
+
+      使い方:
+      1. このテンプレートをホストにリンク
+      2. 必要なら {$WEBHOOK.HEALTH.URL} を対象インスタンスの /health URL に変更
+      3. 監視間隔・タイムアウト・NODATA期間は各マクロで調整
+
+      正常時は HTTP 200 で status=ok、異常時は HTTP 503 を返します。
+      HTTP 404/5xx や接続失敗などは raw アイテムの NODATA トリガーで検知します。
+    groups:
+    - name: Templates/Applications
+    items:
+    - uuid: 0d186644b8af5dde8b26e6812f870f69
+      name: 'Health endpoint response (raw)'
+      type: HTTP_AGENT
+      key: webhook.health.raw
+      delay: '{$WEBHOOK.HEALTH.INTERVAL}'
+      history: 1d
+      trends: '0'
+      value_type: TEXT
+      url: '{$WEBHOOK.HEALTH.URL}'
+      follow_redirects: 'YES'
+      request_method: GET
+      retrieve_mode: BODY
+      output_format: RAW
+      timeout: '{$WEBHOOK.HEALTH.TIMEOUT}'
+      status_codes: '{$WEBHOOK.HEALTH.STATUS.CODES}'
+      verify_host: 'YES'
+      verify_peer: 'YES'
+      description: 'GET /health のレスポンスJSONを取得します。'
+      tags:
+      - tag: component
+        value: health
+      triggers:
+      - uuid: 274c7ced3a735782baac9ac5858bd390
+        expression: 'nodata(/Webhook Bot Health/webhook.health.raw,{$WEBHOOK.HEALTH.NODATA.PERIOD})=1'
+        name: 'Webhook bot health endpoint is unreachable'
+        priority: HIGH
+        description: 'ヘルスチェックURLに到達できないか、許容外のHTTPステータスを受信しました。maubot/Tuwunel/cloudflared/DNS/TLSを確認してください。'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 26ff3b1bbdce57e0bef22ce85ad83d50
+      name: 'Health status'
+      type: DEPENDENT
+      key: webhook.health.status
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      description: 'JSONの status フィールド (ok / error)。'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.status
+      master_item:
+        key: webhook.health.raw
+      tags:
+      - tag: component
+        value: health
+      triggers:
+      - uuid: d4852ea5cf7d560cb440801eae09883e
+        expression: 'find(/Webhook Bot Health/webhook.health.status,,"like","{$WEBHOOK.HEALTH.OK_VALUE}")=0'
+        name: 'Webhook bot health check failed'
+        priority: HIGH
+        description: 'ヘルスチェックの status が ok ではありません。checks 内の database / matrix を確認してください。'
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: 5db49db6830c553596ecf30a7c27999f
+        expression: 'nodata(/Webhook Bot Health/webhook.health.status,{$WEBHOOK.HEALTH.NODATA.PERIOD})=1'
+        name: 'Webhook bot health response could not be parsed'
+        priority: WARNING
+        description: 'ヘルスチェックのレスポンスがJSONとして解釈できませんでした。プロキシ等のエラーページを確認してください。'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 92ba95b937cc520fbc4105299f80a0e4
+      name: 'Health check: plugin'
+      type: DEPENDENT
+      key: webhook.health.plugin
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      description: 'checks.plugin の値。'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.checks.plugin
+      master_item:
+        key: webhook.health.raw
+      tags:
+      - tag: component
+        value: health
+      triggers:
+      - uuid: 0e1d2450654e5419b1fbb24c0401ef60
+        expression: 'find(/Webhook Bot Health/webhook.health.plugin,,"like","{$WEBHOOK.HEALTH.OK_VALUE}")=0'
+        name: 'Webhook bot plugin check failed'
+        priority: HIGH
+        description: 'プラグインのヘルスチェックが異常を返しています。'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: a67015c002ad51f0a324a600b4317d96
+      name: 'Health check: database'
+      type: DEPENDENT
+      key: webhook.health.database
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      description: 'checks.database の値。'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.checks.database
+      master_item:
+        key: webhook.health.raw
+      tags:
+      - tag: component
+        value: health
+      triggers:
+      - uuid: 6768e45f95b65ca1afd252f8f472f68f
+        expression: 'find(/Webhook Bot Health/webhook.health.database,,"like","{$WEBHOOK.HEALTH.OK_VALUE}")=0'
+        name: 'Webhook bot database check failed'
+        priority: HIGH
+        description: 'プラグインのDBヘルスチェックが失敗しています。'
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 5670274c8eb558a695c1a6a51166df6e
+      name: 'Health check: matrix'
+      type: DEPENDENT
+      key: webhook.health.matrix
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      description: 'checks.matrix の値。'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.checks.matrix
+      master_item:
+        key: webhook.health.raw
+      tags:
+      - tag: component
+        value: health
+      triggers:
+      - uuid: b466c49294585b37a5b34ec202a731fa
+        expression: 'find(/Webhook Bot Health/webhook.health.matrix,,"like","{$WEBHOOK.HEALTH.OK_VALUE}")=0'
+        name: 'Webhook bot Matrix check failed'
+        priority: HIGH
+        description: 'Matrix接続/認証のヘルスチェックが失敗しています。Tuwunelとbotのアクセストークンを確認してください。'
+        tags:
+        - tag: scope
+          value: availability
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: webhook-bot
+    macros:
+    - macro: '{$WEBHOOK.HEALTH.URL}'
+      value: 'https://matrix.fediu.casa/webhook/roomhook/health'
+      description: '監視するヘルスチェックURL'
+    - macro: '{$WEBHOOK.HEALTH.INTERVAL}'
+      value: 1m
+      description: 'ヘルスチェックの実行間隔'
+    - macro: '{$WEBHOOK.HEALTH.TIMEOUT}'
+      value: 5s
+      description: 'HTTPリクエストのタイムアウト'
+    - macro: '{$WEBHOOK.HEALTH.NODATA.PERIOD}'
+      value: 3m
+      description: 'NODATA判定までの期間'
+    - macro: '{$WEBHOOK.HEALTH.STATUS.CODES}'
+      value: '200,503'
+      description: 'HTTP agentが正常にレスポンスとして扱うステータスコード'
+    - macro: '{$WEBHOOK.HEALTH.OK_VALUE}'
+      value: ok
+      description: '正常とみなすstatus/checksの値'

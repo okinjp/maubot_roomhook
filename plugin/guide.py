@@ -198,6 +198,12 @@ GitHub WebhookのPayload URLに `{base}/<token>` を設定し、Content-Typeを 
 
 Jira Cloud Webhook URLに `{base}/<token>` を設定します。
 
+## ヘルスチェック
+
+- `GET {base}/health`
+- 正常時: HTTP 200、`{{"status":"ok","checks":{{"plugin":"ok","database":"ok","matrix":"ok"}}}}`
+- 異常時: HTTP 503
+
 ## 対象ボット
 
 - {bot_plain}

@@ -210,3 +210,23 @@ zip -r vibb.me.roomwebhooks.mbp maubot.yaml base-config.yaml plugin \
 Then upload the resulting `.mbp` to maubot.
 
 Feel free to contact me [on Matrix](https://matrix.to/#/#whatever:vibb.me)
+
+### 死活監視
+
+公開ヘルスチェック:
+
+```text
+GET https://<host>/webhook/roomhook/health
+```
+
+- 正常時: HTTP 200
+  ```json
+  {"status":"ok","checks":{"plugin":"ok","database":"ok","matrix":"ok"}}
+  ```
+- 異常時: HTTP 503（`checks` 内の失敗項目が `error`）
+- `health_enabled` / `health_cache_seconds` / `health_matrix_timeout` で制御可能
+
+Zabbixテンプレートは `contrib/zabbix/webhook_bot_health.yaml` にあります。
+HTTP agentで `/health` を取得し、JSONPathで `status` / `checks.*` を依存アイテム化します。
+URL・監視間隔・タイムアウト・NODATA期間・許容ステータスコード・正常値はテンプレートマクロ
+（`{$WEBHOOK.HEALTH.URL}` など）でホスト/テンプレート単位に変更できます。

@@ -1125,6 +1125,9 @@ class PluginConfig(BaseProxyConfig):
         h.copy("enable_path_token_route")
         h.copy("allow_query_token")
         h.copy("allow_html_format")
+        h.copy("health_enabled")
+        h.copy("health_cache_seconds")
+        h.copy("health_matrix_timeout")
         h.copy("fetch_remote_media")
         h.copy("remote_media_max_bytes")
         h.copy("remote_media_max_width")
@@ -1166,6 +1169,8 @@ class RoomWebhooksPlugin(Plugin):
         self._media_cache: Dict[str, Dict[str, Any]] = {}
         self._media_content_cache: Dict[str, Dict[str, Any]] = {}
         self._media_locks: Dict[str, asyncio.Lock] = {}
+        self._health_cache: Optional[Dict[str, Any]] = None
+        self._health_lock: Optional[asyncio.Lock] = None
         self.log.info(f"Webhook base URL: {self.webapp_url}")
 
     def _get_template(self, src: str) -> jinja2.Template:
@@ -1583,6 +1588,77 @@ class RoomWebhooksPlugin(Plugin):
             evt.room_id,
             render_help_markdown(base, self._guide_bot_id()),
             markdown=True,
+        )
+
+    # ---- health check ----
+
+    async def _health_checks(self) -> Tuple[int, Dict[str, Any]]:
+        timeout = float(self.config.get("health_matrix_timeout", 3) or 3)
+        timeout = max(0.1, timeout)
+
+        async def db_check() -> str:
+            try:
+                await asyncio.wait_for(self.database.fetchrow("SELECT 1"), timeout=timeout)
+                return "ok"
+            except Exception as e:
+                self.log.debug(f"Health database check failed: {type(e).__name__}")
+                return "error"
+
+        async def matrix_check() -> str:
+            try:
+                await asyncio.wait_for(self.client.whoami(), timeout=timeout)
+                return "ok"
+            except Exception as e:
+                self.log.debug(f"Health matrix check failed: {type(e).__name__}")
+                return "error"
+
+        db_status, matrix_status = await asyncio.gather(db_check(), matrix_check())
+        checks = {
+            "plugin": "ok",
+            "database": db_status,
+            "matrix": matrix_status,
+        }
+        overall = "ok" if all(v == "ok" for v in checks.values()) else "error"
+        payload = {"status": overall, "checks": checks}
+        return (200 if overall == "ok" else 503), payload
+
+    async def _health_result(self) -> Tuple[int, Dict[str, Any]]:
+        raw_cache = self.config.get("health_cache_seconds", 5)
+        try:
+            cache_seconds = float(5 if raw_cache is None else raw_cache)
+        except (TypeError, ValueError):
+            cache_seconds = 5.0
+        cache_seconds = max(0.0, cache_seconds)
+        cache = getattr(self, "_health_cache", None)
+        now = time.monotonic()
+        if cache and cache_seconds > 0 and now - float(cache.get("ts", 0.0)) < cache_seconds:
+            return int(cache["status"]), dict(cache["payload"])
+        lock = getattr(self, "_health_lock", None)
+        if lock is None:
+            lock = self._health_lock = asyncio.Lock()
+        async with lock:
+            cache = getattr(self, "_health_cache", None)
+            now = time.monotonic()
+            if cache and cache_seconds > 0 and now - float(cache.get("ts", 0.0)) < cache_seconds:
+                return int(cache["status"]), dict(cache["payload"])
+            status, payload = await self._health_checks()
+            self._health_cache = {
+                "ts": time.monotonic(),
+                "status": status,
+                "payload": dict(payload),
+            }
+            return status, payload
+
+    @web.get("/health")
+    async def handle_health(self, req: Request) -> Response:
+        if not bool(self.config.get("health_enabled", True)):
+            return Response(status=404, text="not_found")
+        status, payload = await self._health_result()
+        return Response(
+            status=status,
+            text=json.dumps(payload, ensure_ascii=False),
+            content_type="application/json",
+            headers={"Cache-Control": "no-store"},
         )
 
     # ---- web guide ----
