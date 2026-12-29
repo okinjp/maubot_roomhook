@@ -111,17 +111,12 @@ def test_web_guide_routes_html_and_markdown():
     assert md_text == render_guide_markdown("https://hooks.example/", "@bot:hs")
 
 
-def test_guide_bot_id_can_be_overridden_from_config_and_falls_back_to_client():
+def test_guide_bot_id_uses_logged_in_client_mxid():
     p = make_plugin()
     p.client.mxid = "@client:hs"
     assert p._guide_bot_id() == "@client:hs"
-    p.config["guide_bot_id"] = " @configured:hs "
-    assert p._guide_bot_id() == "@configured:hs"
-    p.config["guide_bot_id"] = ""
     p.client.mxid = ""
     assert p._guide_bot_id() == ""
     assert "ボット（``）" not in render_guide_markdown("https://hooks.example/", "")
     assert "ボットを対象ルームに招待" in render_guide_markdown("https://hooks.example/", "")
-    assert "ボット（`@configured:hs`）" in render_guide_markdown(
-        "https://hooks.example/", "@configured:hs"
-    )
+    assert "ボット（`@client:hs`）" in render_guide_markdown("https://hooks.example/", "@client:hs")

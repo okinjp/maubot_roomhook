@@ -1125,7 +1125,6 @@ class PluginConfig(BaseProxyConfig):
         h.copy("enable_path_token_route")
         h.copy("allow_query_token")
         h.copy("allow_html_format")
-        h.copy("guide_bot_id")
         h.copy("fetch_remote_media")
         h.copy("remote_media_max_bytes")
         h.copy("remote_media_max_width")
@@ -1573,9 +1572,6 @@ class RoomWebhooksPlugin(Plugin):
         return "\n".join(lines)
 
     def _guide_bot_id(self) -> str:
-        configured = self.config.get("guide_bot_id", "")
-        if isinstance(configured, str) and configured.strip():
-            return configured.strip()
         return str(getattr(self.client, "mxid", "") or "").strip()
 
     @webhook.subcommand(name="help", help="Show help")
