@@ -3,6 +3,7 @@ from jinja2.sandbox import SandboxedEnvironment
 from typing import Optional, Dict, Any, Tuple, List
 from urllib.parse import parse_qs, quote, urlsplit
 from email.utils import parseaddr
+from datetime import datetime, timezone
 
 from aiohttp.web import Request, Response
 from aiohttp import hdrs, ClientTimeout
@@ -159,9 +160,81 @@ def parse_email_from(value: Optional[str]) -> Tuple[Optional[str], Optional[str]
     addr = addr.strip() if addr else None
     return (name or None), (addr or None)
 
+# ---- Discord tokens and timestamp formatting ----
+
+def format_discord_timestamp(raw_ts: Any, style: Optional[str] = None,
+                             now: Optional[float] = None) -> str:
+    """Format a Discord <t:epoch:style> timestamp in UTC."""
+    try:
+        epoch = int(str(raw_ts))
+    except Exception:
+        return f"<t:{raw_ts}:{style or 'f'}>"
+    style = style or "f"
+    dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
+    if style == "t":
+        return dt.strftime("%H:%M UTC")
+    if style == "T":
+        return dt.strftime("%H:%M:%S UTC")
+    if style == "d":
+        return dt.strftime("%Y-%m-%d")
+    if style == "D":
+        return dt.strftime("%b %d, %Y")
+    if style == "F":
+        return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+    if style == "R":
+        current = time.time() if now is None else now
+        delta = epoch - current
+        future = delta > 0
+        secs = int(abs(delta))
+        if secs < 60:
+            n, unit = secs, "second"
+        elif secs < 3600:
+            n, unit = secs // 60, "minute"
+        elif secs < 86400:
+            n, unit = secs // 3600, "hour"
+        else:
+            n, unit = secs // 86400, "day"
+        text = f"{n} {unit}{'' if n == 1 else 's'}"
+        return f"in {text}" if future else f"{text} ago"
+    return dt.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def transform_discord_tokens(text: str, now: Optional[float] = None) -> str:
+    """Rewrite Discord-only tokens (<@id>, <:emoji:id>, <t:...>) to text."""
+    if not text:
+        return text
+    # </command:id> -> /command
+    text = re.sub(r"</([^:>\s]+):\d+>", r"/\1", text)
+    # <@&role> must be checked before the user mention pattern.
+    text = re.sub(r"<@&(\d+)>", r"@role(\1)", text)
+    text = re.sub(r"<@!?(\d+)>", r"@user(\1)", text)
+    text = re.sub(r"<#(\d+)>", r"#channel(\1)", text)
+    text = re.sub(r"<a?:([A-Za-z0-9_]+):\d+>", r":\1:", text)
+
+    def _ts(match: "re.Match[str]") -> str:
+        return format_discord_timestamp(match.group(1), match.group(2) or "f", now=now)
+
+    text = re.sub(r"<t:(\d+)(?::([tTdDfFR]))?>", _ts, text)
+    return text
+
+
+def format_embed_timestamp(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    s = raw.strip()
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+        return dt.strftime("%Y-%m-%d %H:%M UTC")
+    except Exception:
+        return s
+
+
 # ---- tiny Markdown → HTML renderer (safe & minimal) ----
 
-MD_BLOCK_TAGS = ("<pre", "<ul", "<ol", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<blockquote")
+MD_BLOCK_TAGS = ("<pre", "<ul", "<ol", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<blockquote", "<small")
 
 def _escape_html(s: str) -> str:
     return html.escape(s, quote=False)
@@ -188,6 +261,35 @@ def markdown_to_html(md: str) -> str:
         return ""
     text = str(md).replace("\r\n", "\n")
 
+    # Discord tokens and multi-line blockquotes (>>>) are rewritten before
+    # HTML escaping, so the generic escaping/link logic still protects them.
+    text = transform_discord_tokens(text)
+    raw_lines = text.split("\n")
+    converted_lines = []
+    in_multi_bq = False
+    for raw_ln in raw_lines:
+        lstripped = raw_ln.lstrip()
+        if not in_multi_bq and lstripped.startswith(">>>"):
+            rest = lstripped[3:]
+            if rest.startswith(" "):
+                rest = rest[1:]
+            in_multi_bq = True
+            converted_lines.append("> " + rest if rest else ">")
+            continue
+        if in_multi_bq:
+            converted_lines.append("> " + raw_ln)
+            continue
+        converted_lines.append(raw_ln)
+    text = "\n".join(converted_lines)
+
+    # Discord image syntax -> ordinary link (clients do not render images
+    # from formatted_body).
+    text = re.sub(
+        r"!\[([^\]]*)\]\((https?://[^)\s]+)\)",
+        lambda m: f"[{m.group(1).strip() or 'image'}]({m.group(2)})",
+        text,
+    )
+
     # 1) Escape all HTML up front
     text = _escape_html(text)
 
@@ -206,6 +308,8 @@ def markdown_to_html(md: str) -> str:
     text = re.sub(r"\*\*([^\n*]+)\*\*", r"<strong>\1</strong>", text)  # bold
     text = re.sub(r"\*([^\n*]+)\*", r"<em>\1</em>", text)              # italic
     text = re.sub(r"~~([^\n~]+)~~", r"<del>\1</del>", text)            # strike
+    text = re.sub(r"\|\|([^|\n]+)\|\|", r'<span data-mx-spoiler>\1</span>', text)
+    text = re.sub(r"__([^_\n]+)__", r"<u>\1</u>", text)                # underline
 
     # 5) Links: [label](url) — allow only http/https/mailto
     def _link_repl(m):
@@ -213,7 +317,10 @@ def markdown_to_html(md: str) -> str:
         url = m.group(2)
         if not re.match(r"^(https?://|mailto:)", url, flags=re.IGNORECASE):
             return label  # do not link if scheme not allowed
-        return f'<a href="{_escape_html(url)}" rel="noreferrer noopener">{label}</a>'
+        # The text was HTML-escaped already; unescape+escape with quote=True
+        # avoids double-escaping & while protecting the href attribute.
+        safe_url = html.escape(html.unescape(url), quote=True)
+        return f'<a href="{safe_url}" rel="noreferrer noopener">{label}</a>'
 
     text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link_repl, text)
 
@@ -221,7 +328,8 @@ def markdown_to_html(md: str) -> str:
     #    We try not to match inside an existing tag/attribute by excluding quotes/brackets around.
     def _autolink_repl(m):
         url = m.group(0)
-        return f'<a href="{url}" rel="noreferrer noopener">{url}</a>'
+        safe_url = html.escape(html.unescape(url), quote=True)
+        return f'<a href="{safe_url}" rel="noreferrer noopener">{url}</a>'
 
     # `>` is excluded so URLs already wrapped in an <a> tag by the markdown
     # link pass (whose label starts right after `>`) are not linked twice;
@@ -275,8 +383,8 @@ def markdown_to_html(md: str) -> str:
             html_lines.append(f"<h{level}>{title}</h{level}>")
             continue
 
-        # Blockquote line: leading ">"
-        m_bq = re.match(r"^\s*>\s?(.*)$", ln)
+        # Blockquote line: leading ">" (escaped to &gt; in step 1)
+        m_bq = re.match(r"^\s*(?:>|&gt;)\s?(.*)$", ln)
         if m_bq:
             _close_lists()
             if not in_bq:
@@ -284,6 +392,14 @@ def markdown_to_html(md: str) -> str:
                 in_bq = True
             # Keep line content as-is; paragraph handling will come later
             html_lines.append(m_bq.group(1))
+            continue
+
+        # Discord subtext: -# text
+        m_sub = re.match(r"^\s*-#\s+(.*)$", ln)
+        if m_sub:
+            _close_lists()
+            _close_blockquote()
+            html_lines.append(f"<small>{m_sub.group(1)}</small>")
             continue
 
         # Ordered list: "1. item"
