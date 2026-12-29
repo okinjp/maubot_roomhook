@@ -7,6 +7,7 @@ testing against a live homeserver.
 
 from plugin.bot import (
     sha256_hex,
+    row_to_dict,
     escape_md,
     split_chunks,
     trim_utf8_bytes,
@@ -16,6 +17,28 @@ from plugin.bot import (
     _escape_html,
     RoomWebhooksPlugin,
 )
+
+
+# ---- row_to_dict ----
+
+class _FakeRecord:
+    """Mimics asyncpg.Record: supports keys()/__getitem__, not .get()."""
+
+    def __init__(self, data):
+        self._data = data
+
+    def keys(self):
+        return self._data.keys()
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+
+def test_row_to_dict_normalizes_record_and_preserves_dict():
+    d = {"room_id": "!r:hs", "revoked": False}
+    assert row_to_dict(d) is d
+    assert row_to_dict(_FakeRecord(d)) == d
+    assert row_to_dict(None) == {}
 
 
 # ---- extract_message ----

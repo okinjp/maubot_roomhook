@@ -24,6 +24,17 @@ from .migrations import upgrade_table
 def sha256_hex(s: str) -> str:
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
+def row_to_dict(row):
+    """Normalize a database row (dict, asyncpg.Record, sqlite3.Row) to dict."""
+    if row is None:
+        return {}
+    if isinstance(row, dict):
+        return row
+    try:
+        return {k: row[k] for k in row.keys()}
+    except Exception:
+        return dict(row)
+
 def now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -1474,6 +1485,7 @@ class RoomWebhooksPlugin(Plugin):
         """, tok_h)
         if not row:
             return False, "bad_token"
+        row = row_to_dict(row)
         if row["revoked"]:
             return False, "revoked"
         # Flood protection: limit per hook and per room (all hooks in the
