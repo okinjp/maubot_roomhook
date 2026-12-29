@@ -532,7 +532,11 @@ async def test_webhook_set_updates_and_validates(db):
     assert (await get_hook(db, name="deploy"))["parser"] == "github"
     await call(p, "webhook_set", evt(), "deploy parser auto")
     assert (await get_hook(db, name="deploy"))["parser"] == "auto"
+    await call(p, "webhook_set", evt(), "deploy parser slack")
+    assert (await get_hook(db, name="deploy"))["parser"] == "slack"
     await call(p, "webhook_set", evt(), "deploy parser jira")
+    assert (await get_hook(db, name="deploy"))["parser"] == "jira"
+    await call(p, "webhook_set", evt(), "deploy parser other")
     assert "Invalid parser" in last_reply(p)
     await call(p, "webhook_set", evt(), "deploy unknown x")
     assert "Unknown setting" in last_reply(p)

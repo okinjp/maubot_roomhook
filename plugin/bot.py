@@ -1,4 +1,4 @@
-import asyncio, ipaddress, socket, time, json, hashlib, secrets, jinja2, re, html
+import asyncio, copy, ipaddress, socket, time, json, hashlib, secrets, jinja2, re, html
 from jinja2.sandbox import SandboxedEnvironment
 from typing import Optional, Dict, Any, Tuple, List
 from urllib.parse import parse_qs, quote, urlsplit
@@ -22,7 +22,12 @@ from mautrix.util.config import BaseProxyConfig, ConfigUpdateHelper
 from mautrix.errors import MNotFound
 
 from .migrations import upgrade_table
-from .payloads import Card, NormalizedMessage, adapt_github, resolve_parser
+from .payloads import (
+    Action, ActionsPart, Card, CardPart, DividerPart, ImagePart,
+    NormalizedMessage, TextPart, adapt_github, resolve_parser,
+)
+from .slack_adapter import adapt_slack
+from .jira_adapter import adapt_jira
 
 # ---------------- utils ----------------
 
@@ -567,7 +572,7 @@ def markdown_to_html(md: str) -> str:
     # Discord image syntax -> ordinary link (clients do not render images
     # from formatted_body).
     text = re.sub(
-        r"!\[([^\]]*)\]\((https?://[^)\s]+)\)",
+        r"(?<!\\)!\[([^\]]*)\]\((https?://[^)\s]+)\)",
         lambda m: f"[{m.group(1).strip() or 'image'}]({m.group(2)})",
         text,
     )
@@ -592,14 +597,14 @@ def markdown_to_html(md: str) -> str:
         code_spans.append(m.group(1))
         return token
 
-    text = re.sub(r"(?<!`)`([^`\n]+)`(?!`)", _inline_code_repl, text)
+    text = re.sub(r"(?<!`)(?<!\\)`([^`\n]+)`(?!`)", _inline_code_repl, text)
 
     # 4) Emphasis
-    text = re.sub(r"\*\*([^\n*]+)\*\*", r"<strong>\1</strong>", text)  # bold
-    text = re.sub(r"\*([^\n*]+)\*", r"<em>\1</em>", text)              # italic
-    text = re.sub(r"~~([^\n~]+)~~", r"<del>\1</del>", text)            # strike
-    text = re.sub(r"\|\|([^|\n]+)\|\|", r'<span data-mx-spoiler>\1</span>', text)
-    text = re.sub(r"__([^_\n]+)__", r"<u>\1</u>", text)                # underline
+    text = re.sub(r"(?<!\\)\*\*([^\n*]+)\*\*", r"<strong>\1</strong>", text)  # bold
+    text = re.sub(r"(?<!\\)\*([^\n*]+)\*", r"<em>\1</em>", text)              # italic
+    text = re.sub(r"(?<!\\)~~([^\n~]+)~~", r"<del>\1</del>", text)            # strike
+    text = re.sub(r"(?<!\\)\|\|([^|\n]+)\|\|", r'<span data-mx-spoiler>\1</span>', text)
+    text = re.sub(r"(?<!\\)__([^_\n]+)__", r"<u>\1</u>", text)                # underline
 
     # 5) Links: [label](url) — allow only http/https/mailto
     def _unescape_label(s):
@@ -628,7 +633,7 @@ def markdown_to_html(md: str) -> str:
     # link pass (whose label starts right after `>`) are not linked twice;
     # literal `>` from the source text was escaped to &gt; in step 1.
     text = re.sub(
-        r"(?<![\"=>])\bhttps?://[^\s<>()]+",
+        r"(?<![\"=>\\])\bhttps?://[^\s<>()]+",
         _autolink_repl,
         text,
         flags=re.IGNORECASE,
@@ -1855,8 +1860,8 @@ class RoomWebhooksPlugin(Plugin):
             )
         elif key == "parser":
             v = value.strip().lower()
-            if v not in ("auto", "generic", "discord", "github"):
-                await self._reply(evt, "Invalid parser: use `auto|generic|discord|github`"); return
+            if v not in ("auto", "generic", "discord", "slack", "github", "jira"):
+                await self._reply(evt, "Invalid parser: use `auto|generic|discord|slack|github|jira`"); return
             await self.database.execute(
                 "UPDATE room_hooks SET parser=$1 WHERE room_id=$2 AND name=$3", v, rid_s, name
             )
@@ -2166,6 +2171,8 @@ class RoomWebhooksPlugin(Plugin):
         ok, err, info = await self._deliver_by_token(token, data, headers=req.headers)
         if not ok:
             return self._err_to_resp(err)
+        if isinstance(info, dict) and info.get("source") == "slack":
+            return Response(status=200, text="ok", content_type="text/plain")
         wait_raw = ""
         try:
             wait_raw = req.rel_url.query.get("wait", "")
@@ -2819,6 +2826,140 @@ class RoomWebhooksPlugin(Plugin):
             chunks[-1] += f"\n… [truncated: {dropped} more chunk(s) dropped]"
         return chunks
 
+    @staticmethod
+    def _actions_to_components(actions: Any) -> List[Dict[str, Any]]:
+        comps: List[Dict[str, Any]] = []
+        if not isinstance(actions, list):
+            return comps
+        for act in actions:
+            if not isinstance(act, Action):
+                continue
+            if act.kind == "select":
+                comps.append({
+                    "type": 3,
+                    "placeholder": act.placeholder,
+                    "options": [
+                        {"label": opt, "value": opt} for opt in act.options if opt
+                    ],
+                })
+            elif act.url:
+                comps.append({
+                    "type": 2, "style": 5, "label": act.label, "url": act.url,
+                })
+            else:
+                comps.append({
+                    "type": 2, "style": 1, "label": act.label,
+                    "disabled": bool(act.disabled),
+                })
+        return comps
+
+    async def _prepare_parts_media(self, parts: List[Any]) -> List[Any]:
+        out: List[Any] = []
+        max_media = 4
+        attempts = 0
+        for part in copy.deepcopy(parts):
+            if isinstance(part, CardPart):
+                card = part.card
+                for attr, label, is_thumb in (
+                    ("image", "Image", False),
+                    ("thumbnail", "Thumbnail", True),
+                ):
+                    media = getattr(card, attr, None)
+                    if not isinstance(media, dict):
+                        continue
+                    url = media.get("url")
+                    if not isinstance(url, str) or not url.strip():
+                        continue
+                    if attempts >= max_media:
+                        continue
+                    attempts += 1
+                    resolved = await self._resolve_media_url(url, thumbnail=is_thumb)
+                    if not resolved:
+                        continue
+                    mcopy = dict(media)
+                    mcopy["_inline_media"] = {
+                        "src": resolved["mxc"],
+                        "width": resolved.get("width") or 0,
+                        "height": resolved.get("height") or 0,
+                        "alt": label,
+                    }
+                    setattr(card, attr, mcopy)
+            elif isinstance(part, ImagePart):
+                url = (part.url or "").strip()
+                if url and attempts < max_media:
+                    attempts += 1
+                    resolved = await self._resolve_media_url(url)
+                    if resolved:
+                        part.inline_media = {
+                            "src": resolved["mxc"],
+                            "width": resolved.get("width") or 0,
+                            "height": resolved.get("height") or 0,
+                            "alt": part.alt or part.title or "Image",
+                        }
+            out.append(part)
+        return out
+
+    def _render_image_part(self, part: ImagePart, fmt: str) -> str:
+        label = part.title or part.alt or "Image"
+        link_url = _safe_http_url(part.link_url) or _safe_http_url(part.url)
+        if fmt == "plaintext":
+            if link_url:
+                return f"{label}: {link_url}" if label else link_url
+            return label
+        lines: List[str] = []
+        inline = part.inline_media if isinstance(part.inline_media, dict) else None
+        if inline and str(inline.get("src") or "").startswith("mxc://"):
+            lines.append(_embed_image_token({
+                "src": inline["src"],
+                "width": inline.get("width") or 0,
+                "height": inline.get("height") or 0,
+                "alt": part.alt or label,
+            }))
+        if link_url:
+            lines.append(f"[{_escape_md_label(label)}]({link_url})")
+        if not lines and label:
+            lines.append(_escape_md_label(label))
+        md = "\n".join(lines)
+        if fmt == "html":
+            return markdown_to_html(md)
+        return md
+
+    def _render_parts(self, parts: List[Any], fmt: str) -> str:
+        rendered: List[str] = []
+        for part in parts:
+            if isinstance(part, TextPart):
+                text = part.text or ""
+                if not text.strip():
+                    continue
+                if fmt == "html":
+                    rendered.append(markdown_to_html(text))
+                elif fmt == "plaintext":
+                    rendered.append(self._strip_html_to_plain(markdown_to_html(text)))
+                else:
+                    rendered.append(text)
+            elif isinstance(part, CardPart):
+                out = render_embeds([part.card], fmt)
+                if out:
+                    rendered.append(out)
+            elif isinstance(part, DividerPart):
+                if fmt == "html":
+                    rendered.append("<hr>")
+                elif fmt == "markdown":
+                    rendered.append("---")
+                else:
+                    rendered.append("---")
+            elif isinstance(part, ActionsPart):
+                comps = self._actions_to_components(part.actions)
+                out = render_components(comps, fmt)
+                if out:
+                    rendered.append(out)
+            elif isinstance(part, ImagePart):
+                out = self._render_image_part(part, fmt)
+                if out:
+                    rendered.append(out)
+        sep = "\n" if fmt == "html" else "\n\n"
+        return sep.join(rendered)
+
     async def _render_and_send(
         self, row: Dict[str, Any], data: Dict[str, Any],
         headers: Optional[Dict[str, Any]] = None
@@ -2828,6 +2969,10 @@ class RoomWebhooksPlugin(Plugin):
         normalized: Optional[NormalizedMessage] = None
         if parser_used == "github":
             normalized = adapt_github(data, headers)
+        elif parser_used == "slack":
+            normalized = adapt_slack(data, headers)
+        elif parser_used == "jira":
+            normalized = adapt_jira(data, headers)
         fmt = (row["fmt"] or self.config["message_format"]).lower()
         msgtype = (row["msgtype"] or self.config["message_type"])
         prefix_enabled = bool(row.get("profile_prefix_fallback", True))
@@ -2862,36 +3007,43 @@ class RoomWebhooksPlugin(Plugin):
             text_to_send = str(data["html"])
             text_fmt = "html"
         else:
-            if normalized is not None:
-                body, title = normalized.content, None
-                embeds_source: Any = [c.to_embed() for c in normalized.embeds]
-                components_source: Any = normalized.components
+            if normalized is not None and normalized.parts:
+                parts_input = normalized.parts
+                if fmt in ("markdown", "html"):
+                    parts_input = await self._prepare_parts_media(parts_input)
+                text_to_send = self._render_parts(parts_input, fmt) or None
+                text_fmt = "html" if fmt == "html" else fmt
             else:
-                body, title = extract_message(data)
-                embeds_source = data.get("embeds")
-                components_source = data.get("components")
-            if fmt in ("markdown", "html"):
-                embeds_source = await self._prepare_embeds_media(embeds_source)
-            embeds_text = render_embeds(embeds_source, fmt)
-            parts: List[str] = []
-            if body is not None and str(body).strip() != "":
-                text_out = str(body)
-                if title and fmt == "markdown":
-                    text_out = f"**{title}**\n{text_out}"
-                elif title and fmt == "plaintext":
-                    text_out = f"{title}\n{text_out}"
-                parts.append(text_out)
-            if embeds_text:
-                parts.append(embeds_text)
-            components_text = render_components(components_source, fmt)
-            if components_text:
-                parts.append(components_text)
-            if parts:
-                text_to_send = "\n\n".join(parts)
-            elif not files:
-                raw_text = json.dumps(safe_data, ensure_ascii=False, indent=2)
-                text_to_send = f"**Data received**\n```\n{raw_text}\n```"
-                text_fmt = "markdown"
+                if normalized is not None:
+                    body, title = normalized.content, None
+                    embeds_source: Any = [c.to_embed() for c in normalized.embeds]
+                    components_source: Any = normalized.components
+                else:
+                    body, title = extract_message(data)
+                    embeds_source = data.get("embeds")
+                    components_source = data.get("components")
+                if fmt in ("markdown", "html"):
+                    embeds_source = await self._prepare_embeds_media(embeds_source)
+                embeds_text = render_embeds(embeds_source, fmt)
+                parts: List[str] = []
+                if body is not None and str(body).strip() != "":
+                    text_out = str(body)
+                    if title and fmt == "markdown":
+                        text_out = f"**{title}**\n{text_out}"
+                    elif title and fmt == "plaintext":
+                        text_out = f"{title}\n{text_out}"
+                    parts.append(text_out)
+                if embeds_text:
+                    parts.append(embeds_text)
+                components_text = render_components(components_source, fmt)
+                if components_text:
+                    parts.append(components_text)
+                if parts:
+                    text_to_send = "\n\n".join(parts)
+                elif not files:
+                    raw_text = json.dumps(safe_data, ensure_ascii=False, indent=2)
+                    text_to_send = f"**Data received**\n```\n{raw_text}\n```"
+                    text_fmt = "markdown"
 
         event_ids: List[str] = []
         attachments: List[Dict[str, Any]] = []
@@ -2933,6 +3085,7 @@ class RoomWebhooksPlugin(Plugin):
             "attachments": attachments,
             "content": response_content,
             "room_id": str(room),
+            "source": normalized.source if normalized is not None else "generic",
         }
         return True, None, info
 

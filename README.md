@@ -103,7 +103,7 @@ other Discord API features are not emulated.
 ### Payload formats (parser)
 
 Each hook has a `parser` setting (default `auto`). Set it with
-`!webhook set <name> parser <auto|generic|discord|github> [!room|#alias]`
+`!webhook set <name> parser <auto|generic|discord|slack|github|jira> [!room|#alias]`
 and inspect it with `!webhook show`.
 
 - `auto` detects GitHub webhooks from the `X-GitHub-Event` header; other
@@ -113,6 +113,13 @@ and inspect it with `!webhook show`.
   `create`, `delete`, `fork`, `star`, `watch`, `ping`) into the common card
   renderer. Unknown events get a generic GitHub summary card.
 - `generic` / `discord` explicitly keep the old behaviour.
+- `parser=slack` adapts Block Kit blocks (`header`, `section`, `context`,
+  `divider`, `image`, `actions`, `rich_text`, `input`, `file`, `video`,
+  `table`) and legacy `attachments`, plus Slack mrkdwn. Successful requests
+  return HTTP 200 with body `ok`.
+- `parser=jira` adapts Jira Cloud `webhookEvent` payloads, issue fields,
+  changelogs, comments and Atlassian Document Format (ADF) descriptions.
+  Embed accent color follows the issue status category.
 
 ### Remote card images
 

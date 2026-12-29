@@ -85,12 +85,53 @@ class Card:
 
 
 @dataclass
+class Action:
+    kind: str = "button"
+    label: str = ""
+    url: str = ""
+    disabled: bool = False
+    placeholder: str = ""
+    options: List[str] = field(default_factory=list)
+
+
+@dataclass
+class TextPart:
+    text: str = ""
+    style: str = "normal"
+
+
+@dataclass
+class CardPart:
+    card: Card = field(default_factory=Card)
+
+
+@dataclass
+class DividerPart:
+    pass
+
+
+@dataclass
+class ActionsPart:
+    actions: List[Action] = field(default_factory=list)
+
+
+@dataclass
+class ImagePart:
+    url: str = ""
+    alt: str = ""
+    title: str = ""
+    link_url: str = ""
+    inline_media: Optional[Dict[str, Any]] = None
+
+
+@dataclass
 class NormalizedMessage:
     """One webhook request after source-specific adaptation."""
 
     source: str = "generic"
     content: str = ""
     embeds: List[Card] = field(default_factory=list)
+    parts: List[Any] = field(default_factory=list)
     components: Any = None
     files: List[Dict[str, Any]] = field(default_factory=list)
     profile: Dict[str, str] = field(default_factory=dict)
@@ -118,6 +159,32 @@ def resolve_parser(parser: Optional[str], headers: Optional[Dict[str, Any]],
         return parser
     if header_value(headers, "X-GitHub-Event"):
         return "github"
+    if isinstance(data, dict):
+        if isinstance(data.get("webhookEvent"), str) and data.get("webhookEvent"):
+            return "jira"
+        issue = data.get("issue")
+        if isinstance(issue, dict) and (
+            isinstance(data.get("issue_event_type_name"), str)
+            or isinstance(data.get("changelog"), dict)
+        ):
+            return "jira"
+        blocks = data.get("blocks")
+        if isinstance(blocks, list) and blocks and any(
+            isinstance(b, dict) and b.get("type") in (
+                "header", "section", "context", "divider", "image",
+                "actions", "rich_text", "input", "file", "video", "table",
+            )
+            for b in blocks
+        ):
+            return "slack"
+        attachments = data.get("attachments")
+        if isinstance(attachments, list) and any(
+            isinstance(a, dict) and any(
+                k in a for k in ("fallback", "pretext", "title_link", "mrkdwn_in", "author_name")
+            )
+            for a in attachments
+        ):
+            return "slack"
     return "auto"
 
 
@@ -137,7 +204,7 @@ def _one_line(value: Any, limit: int = 0) -> str:
 
 
 def _md_escape(value: Any) -> str:
-    return re.sub(r"([\\`*_{}\[\]()~|])", r"\\\1", "" if value is None else str(value))
+    return re.sub(r"([\\`*_{}\[\]~|])", r"\\\1", "" if value is None else str(value))
 
 
 def _safe_url(value: Any) -> str:
@@ -532,6 +599,7 @@ def adapt_github(data: Dict[str, Any], headers: Optional[Dict[str, Any]] = None)
         source="github",
         content="",
         embeds=[card],
+        parts=[CardPart(card)],
         meta={
             "event": event,
             "delivery": header_value(headers, "X-GitHub-Delivery"),
