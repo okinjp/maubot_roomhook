@@ -17,6 +17,7 @@ from plugin.migrations import (
     upgrade_v7,
     upgrade_v8,
     upgrade_v9,
+    upgrade_v10,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -31,6 +32,7 @@ ALL_UPGRADES = (
     upgrade_v7,
     upgrade_v8,
     upgrade_v9,
+    upgrade_v10,
 )
 
 EXPECTED_ROOM_HOOK_COLUMNS = {
@@ -63,7 +65,7 @@ async def _rows(conn, query, args=()):
     return rows
 
 
-async def test_sqlite_schema_applies_v1_to_v9():
+async def test_sqlite_schema_applies_v1_to_v10():
     async with aiosqlite.connect(":memory:") as conn:
         conn.row_factory = aiosqlite.Row
         for upgrade in ALL_UPGRADES:
@@ -95,6 +97,11 @@ async def test_sqlite_schema_applies_v1_to_v9():
             "url_hash", "mxc_url", "width", "height", "content_type",
             "content_hash", "created_ts",
         }
+        dedupe_columns = {
+            row["name"] for row in await _rows(conn, "PRAGMA table_info(webhook_dedupe)")
+        }
+        assert dedupe_columns == {"dedupe_key", "created_ts"}
+        assert "idx_webhook_dedupe_created_ts" in indexes
 
         # Defaults are usable after all migrations.
         await conn.execute(
@@ -152,6 +159,9 @@ async def test_v1_postgres_sql_uses_boolean_defaults_and_avatar_table():
     await upgrade_v9(FakeConn(), Scheme.POSTGRES)
     assert any("CREATE TABLE IF NOT EXISTS media_cache" in q for q in queries)
     assert any("idx_media_cache_content_hash" in q for q in queries)
+    await upgrade_v10(FakeConn(), Scheme.POSTGRES)
+    assert any("CREATE TABLE IF NOT EXISTS webhook_dedupe" in q for q in queries)
+    assert any("idx_webhook_dedupe_created_ts" in q for q in queries)
 
 
 async def test_v3_and_v5_postgres_use_boolean_columns():
@@ -173,6 +183,6 @@ async def test_v3_and_v5_postgres_use_boolean_columns():
 async def test_upgrade_table_registration_and_plugin_hooks():
     # v1..v8 are registered in order in the shared upgrade table.
     assert upgrade_table.upgrades is not None
-    assert len(upgrade_table.upgrades) >= 9
+    assert len(upgrade_table.upgrades) >= 10
     assert RoomWebhooksPlugin.get_db_upgrade_table() is upgrade_table
     assert RoomWebhooksPlugin.get_config_class() is PluginConfig

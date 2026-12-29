@@ -9,7 +9,7 @@ SETTING_VALUES: Dict[str, Tuple[str, ...]] = {
     "fmt": ("markdown", "html", "plaintext"),
     "type": ("m.text", "m.notice"),
     "raw": ("on", "off", "true", "false", "1", "0"),
-    "parser": ("auto", "generic", "discord", "slack", "github", "jira"),
+    "parser": ("auto", "generic", "discord", "slack", "github", "jira", "openwebui"),
 }
 
 
@@ -47,7 +47,7 @@ def render_help_markdown(base_url: str = "", bot_id: str = "") -> str:
         "5. `!webhook rotate <name>` — トークン再発行 / `revoke` 停止 / `delete` 削除\n\n"
         f"{bot_line}"
         "**対応形式**\n"
-        "- Discord / Slack / GitHub / Jira / 汎用（`parser` で指定、既定は自動判定）\n"
+        "- Discord / Slack / GitHub / Jira / Open WebUI / 汎用（`parser` で指定、既定は自動判定）\n"
         f"- Path URL: `{base}/<token>`\n"
         f"- Bearer: `POST {base}/send` + `Authorization: Bearer <token>`\n"
         f"- Webガイド: `{base}/`（Markdown: `{base}/guide.md`）\n\n"
@@ -123,6 +123,15 @@ def render_guide_markdown(
 - 対応: issue / comment / changelog / ADF description
 - 色はStatus基準（done=緑、in progress=青、blocked=黄、to do=灰、deleted=赤）
 
+### Open WebUI
+
+- Open WebUI Admin Event Webhook URL: `POST {base}/<token>`
+- 汎用URLとしてイベントエンベロープJSONを受信します
+- `schema` / `id` / `event` / `resource` / `operation` / `created_at` などをカード表示します
+- `actor` / `subject` / `data` はマスクせずそのまま表示します
+- `id` による多重通知防止（既定TTL 3600秒）に対応しています
+- フォームサインアップは `user.created` と `auth.signed_up` の2イベントを発火するため、必要ならOpen WebUI側で購読イベントを絞ってください
+
 ### 汎用
 
 - `message` / `text` / `msg` / `content` / `body` を本文として受け付けます
@@ -154,6 +163,7 @@ def render_guide_markdown(
 - `slack` — Slack Block Kit / attachments として処理
 - `github` — GitHub Webhook として処理
 - `jira` — Jira Cloud Webhook として処理
+- `openwebui` — Open WebUI Event Webhook エンベロープとして処理
 
 ## リクエスト例
 

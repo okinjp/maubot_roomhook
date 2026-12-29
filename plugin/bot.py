@@ -30,6 +30,7 @@ from .payloads import (
 from .discord_adapter import adapt_discord
 from .slack_adapter import adapt_slack
 from .jira_adapter import adapt_jira
+from .openwebui_adapter import adapt_openwebui
 from .guide import (
     GUIDE_TITLE, SETTING_VALUES, render_guide_markdown, render_help_markdown,
 )
@@ -1131,6 +1132,7 @@ class PluginConfig(BaseProxyConfig):
         h.copy("health_cache_seconds")
         h.copy("health_matrix_timeout")
         h.copy("operator_url")
+        h.copy("openwebui_dedupe_ttl_seconds")
         h.copy("fetch_remote_media")
         h.copy("remote_media_max_bytes")
         h.copy("remote_media_max_width")
@@ -1576,7 +1578,7 @@ class RoomWebhooksPlugin(Plugin):
         lines.extend(self._app_endpoint_lines(url_path, parser))
         lines.append("")
         lines.append(f"**Parser:** `{parser}`")
-        lines.append(f"Change with `!webhook set {name} parser discord|slack|github|jira|generic|auto`")
+        lines.append(f"Change with `!webhook set {name} parser discord|slack|github|jira|openwebui|generic|auto`")
         return "\n".join(lines)
 
     def _guide_bot_id(self) -> str:
@@ -1757,7 +1759,7 @@ class RoomWebhooksPlugin(Plugin):
         if len(parts2) > 1:
             cand = parts2[1].lower()
             if cand not in self._WEBHOOK_PARSERS:
-                await self._reply(evt, "Invalid parser: use `auto|generic|discord|slack|github|jira`")
+                await self._reply(evt, "Invalid parser: use `auto|generic|discord|slack|github|jira|openwebui`")
                 return
             parser_opt = cand
         if not HOOK_NAME_RE.match(name):
@@ -2115,7 +2117,7 @@ class RoomWebhooksPlugin(Plugin):
         elif key == "parser":
             v = value.strip().lower()
             if v not in SETTING_VALUES["parser"]:
-                await self._reply(evt, "Invalid parser: use `auto|generic|discord|slack|github|jira`"); return
+                await self._reply(evt, "Invalid parser: use `auto|generic|discord|slack|github|jira|openwebui`"); return
             await self.database.execute(
                 "UPDATE room_hooks SET parser=$1 WHERE room_id=$2 AND name=$3", v, rid_s, name
             )
@@ -3118,6 +3120,33 @@ class RoomWebhooksPlugin(Plugin):
             chunks[-1] += f"\n… [truncated: {dropped} more chunk(s) dropped]"
         return chunks
 
+    async def _claim_openwebui_delivery(
+        self, row: Dict[str, Any], event_id: str, ttl_seconds: float
+    ) -> bool:
+        """Return True when this Open WebUI event id is new for this hook."""
+        if not event_id or ttl_seconds <= 0:
+            return True
+        key = sha256_hex(
+            f"openwebui\x00{row.get('room_id')}\x00{row.get('name')}\x00{event_id}"
+        )
+        now = now_ms()
+        cutoff = now - int(ttl_seconds * 1000)
+        try:
+            await self.database.execute(
+                "DELETE FROM webhook_dedupe WHERE created_ts < $1", cutoff
+            )
+            inserted = await self.database.fetchrow(
+                "INSERT INTO webhook_dedupe (dedupe_key, created_ts) "
+                "VALUES ($1, $2) ON CONFLICT(dedupe_key) DO NOTHING "
+                "RETURNING dedupe_key",
+                key, now,
+            )
+            return inserted is not None
+        except Exception as e:
+            # Do not drop notifications if dedupe storage is unavailable.
+            self.log.warning(f"OpenWebUI dedupe check failed: {type(e).__name__}")
+            return True
+
     async def _resolve_discord_emojis(
         self, text: Any, fmt: str = "markdown",
         state: Optional[Dict[str, int]] = None
@@ -3371,6 +3400,27 @@ class RoomWebhooksPlugin(Plugin):
             normalized = adapt_jira(data, headers)
         elif parser_used == "discord":
             normalized = adapt_discord(data, headers)
+        elif parser_used == "openwebui":
+            normalized = adapt_openwebui(data, headers)
+        if normalized is not None and normalized.source == "openwebui":
+            event_id = str(normalized.meta.get("id") or "").strip()
+            if event_id:
+                raw_ttl = self.config.get("openwebui_dedupe_ttl_seconds", 3600)
+                try:
+                    ttl_seconds = float(3600 if raw_ttl is None else raw_ttl)
+                except (TypeError, ValueError):
+                    ttl_seconds = 3600.0
+                fresh = await self._claim_openwebui_delivery(row, event_id, ttl_seconds)
+                if not fresh:
+                    return True, None, {
+                        "event_id": None,
+                        "event_ids": [],
+                        "attachments": [],
+                        "content": "",
+                        "room_id": str(row["room_id"]),
+                        "source": "openwebui",
+                        "duplicate": True,
+                    }
         fmt = (row["fmt"] or self.config["message_format"]).lower()
         msgtype = (row["msgtype"] or self.config["message_type"])
         prefix_enabled = bool(row.get("profile_prefix_fallback", True))

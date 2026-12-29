@@ -130,3 +130,17 @@ async def upgrade_v9(conn: Connection, scheme: Scheme) -> None:
         "CREATE INDEX IF NOT EXISTS idx_media_cache_content_hash "
         "ON media_cache (content_hash)"
     )
+
+
+@upgrade_table.register(description="Persistent deduplication keys for Open WebUI webhook event ids")
+async def upgrade_v10(conn: Connection, scheme: Scheme) -> None:
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS webhook_dedupe (
+            dedupe_key TEXT PRIMARY KEY,
+            created_ts BIGINT NOT NULL
+        )
+    """)
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_webhook_dedupe_created_ts "
+        "ON webhook_dedupe (created_ts)"
+    )

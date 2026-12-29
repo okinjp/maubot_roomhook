@@ -46,3 +46,6 @@ health_matrix_timeout: 3
 # Operator/contact URL shown as a link at the end of the web guide.
 # Empty = hidden.
 operator_url: ""
+
+# Open WebUI webhook event id deduplication TTL (seconds). 0 disables.
+openwebui_dedupe_ttl_seconds: 3600

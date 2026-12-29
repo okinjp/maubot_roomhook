@@ -16,8 +16,8 @@ Webガイド: `https://<host>/webhook/roomhook/`
 Markdown版: `https://<host>/webhook/roomhook/guide.md`
 
 
-対応形式: Discord / Slack / GitHub / Jira / 汎用。
-`parser` は `auto|discord|slack|github|jira|generic` を指定できます（省略時は `auto`）。
+対応形式: Discord / Slack / GitHub / Jira / Open WebUI / 汎用。
+`parser` は `auto|discord|slack|github|jira|openwebui|generic` を指定できます（省略時は `auto`）。
 
 Webガイドの末尾には設定 `operator_url` を設定すると運用者リンクを表示できます（空欄時は非表示）。
 
@@ -26,7 +26,7 @@ Webガイドの末尾には設定 `operator_url` を設定すると運用者リ�
 - `fmt`: `markdown` | `html` | `plaintext`
 - `type`: `m.text` | `m.notice`
 - `raw`: `on` | `off`（`true`/`false`/`1`/`0` も可）
-- `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`
+- `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira` | `openwebui`
 
 - Path URL: `https://<host>/webhook/roomhook/<token>`
 - Bearer: `POST https://<host>/webhook/roomhook/send` + `Authorization: Bearer <token>`

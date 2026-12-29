@@ -68,6 +68,7 @@ def test_plugin_config_copies_all_known_keys_from_base():
         "health_cache_seconds",
         "health_matrix_timeout",
         "operator_url",
+        "openwebui_dedupe_ttl_seconds",
     ):
         assert key in cfg, key
     assert cfg["message_format"] == "markdown"
@@ -78,6 +79,7 @@ def test_plugin_config_copies_all_known_keys_from_base():
     assert cfg["health_cache_seconds"] == 5
     assert cfg["health_matrix_timeout"] == 3
     assert cfg["operator_url"] == ""
+    assert cfg["openwebui_dedupe_ttl_seconds"] == 3600
     assert len(saved) == 1
 
 

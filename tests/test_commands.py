@@ -29,6 +29,7 @@ from plugin.migrations import (
     upgrade_v7,
     upgrade_v8,
     upgrade_v9,
+    upgrade_v10,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -135,6 +136,7 @@ async def db():
             upgrade_v7,
             upgrade_v8,
             upgrade_v9,
+            upgrade_v10,
         ):
             await upgrade(conn, Scheme.SQLITE)
         await conn.commit()
@@ -1035,7 +1037,7 @@ async def test_webhook_help_is_concise_quick_guide():
     assert "Per-room webhooks — クイックガイド" in md
     assert "!webhook add <name> [parser]" in md
     assert "!webhook save <name>" in md
-    assert "Discord / Slack / GitHub / Jira / 汎用" in md
+    assert "Discord / Slack / GitHub / Jira / Open WebUI / 汎用" in md
     assert "https://hooks.example/send" in md
     assert "https://hooks.example/<token>" in md
     assert "https://hooks.example/" in md
@@ -1043,5 +1045,5 @@ async def test_webhook_help_is_concise_quick_guide():
     assert "  - `fmt`: `markdown` | `html` | `plaintext`" in md
     assert "  - `type`: `m.text` | `m.notice`" in md
     assert "  - `raw`: `on` | `off`" in md
-    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`" in md
+    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira` | `openwebui`" in md
     assert "- ボット: `@bot:hs`" in md

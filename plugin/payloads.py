@@ -11,7 +11,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 
-PARSERS = ("auto", "generic", "discord", "slack", "github", "jira")
+PARSERS = ("auto", "generic", "discord", "slack", "github", "jira", "openwebui")
 
 COLOR_GREEN = 0x2ECC71
 COLOR_RED = 0xE74C3C
@@ -167,6 +167,53 @@ def header_value(headers: Optional[Dict[str, Any]], name: str) -> str:
     return ""
 
 
+def is_openwebui_event_envelope(data: Any) -> bool:
+    """Strict signature for Open WebUI Admin Event Webhook envelopes."""
+    if not isinstance(data, dict):
+        return False
+    schema = data.get("schema")
+    event_id = data.get("id")
+    event = data.get("event")
+    resource = data.get("resource")
+    operation = data.get("operation")
+    created_at = data.get("created_at")
+    return (
+        isinstance(schema, str) and bool(schema.strip())
+        and (isinstance(event_id, (str, int)) and not isinstance(event_id, bool)
+             and bool(str(event_id).strip()))
+        and isinstance(event, str) and bool(event.strip())
+        and isinstance(resource, str) and bool(resource.strip())
+        and isinstance(operation, str) and bool(operation.strip())
+        and isinstance(created_at, (int, float)) and not isinstance(created_at, bool)
+    )
+
+
+def epoch_to_iso(value: Any, *, milliseconds: bool = False) -> Optional[str]:
+    """Normalize Unix seconds/milliseconds or an ISO date string to ISO UTC."""
+    from datetime import datetime, timezone
+
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            sec = float(value) / (1000.0 if milliseconds else 1.0)
+            return datetime.fromtimestamp(sec, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except Exception:
+            return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", raw):
+        try:
+            sec = float(raw) / (1000.0 if milliseconds else 1.0)
+            return datetime.fromtimestamp(sec, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except Exception:
+            return None
+    if re.match(r"^\d{4}-\d{2}-\d{2}", raw):
+        return raw
+    return None
+
+
 def resolve_parser(parser: Optional[str], headers: Optional[Dict[str, Any]],
                    data: Dict[str, Any]) -> str:
     parser = (parser or "auto").strip().lower()
@@ -185,6 +232,21 @@ def resolve_parser(parser: Optional[str], headers: Optional[Dict[str, Any]],
             or isinstance(data.get("changelog"), dict)
         ):
             return "jira"
+        # Open WebUI envelope has a strict multi-field signature; check it
+        # before the looser UI-specific heuristics.
+        if is_openwebui_event_envelope(data):
+            return "openwebui"
+        flags = data.get("flags")
+        if isinstance(flags, int) and (flags & (1 << 15)):
+            return "discord"
+        if isinstance(data.get("poll"), dict):
+            return "discord"
+        comps = data.get("components")
+        if isinstance(comps, list) and any(
+            isinstance(c, dict) and c.get("type") in (9, 11, 12, 13, 14, 17, 24, 25)
+            for c in comps
+        ):
+            return "discord"
         blocks = data.get("blocks")
         if isinstance(blocks, list) and blocks and any(
             isinstance(b, dict) and b.get("type") in (
@@ -202,17 +264,6 @@ def resolve_parser(parser: Optional[str], headers: Optional[Dict[str, Any]],
             for a in attachments
         ):
             return "slack"
-        flags = data.get("flags")
-        if isinstance(flags, int) and (flags & (1 << 15)):
-            return "discord"
-        if isinstance(data.get("poll"), dict):
-            return "discord"
-        comps = data.get("components")
-        if isinstance(comps, list) and any(
-            isinstance(c, dict) and c.get("type") in (9, 11, 12, 13, 14, 17, 24, 25)
-            for c in comps
-        ):
-            return "discord"
     return "auto"
 
 

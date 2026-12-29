@@ -21,7 +21,7 @@ def test_help_markdown_has_nested_setting_values_and_web_link():
     assert "  - `fmt`: `markdown` | `html` | `plaintext`" in md
     assert "  - `type`: `m.text` | `m.notice`" in md
     assert "  - `raw`: `on` | `off` (`true`/`false`/`1`/`0` も可)" in md
-    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`" in md
+    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira` | `openwebui`" in md
     assert "https://hooks.example/send" in md
     assert "https://hooks.example/<token>" in md
     assert "https://hooks.example/" in md
@@ -45,6 +45,7 @@ def test_guide_markdown_contains_sections_endpoints_and_examples():
         "### Slack",
         "### GitHub",
         "### Jira Cloud",
+        "### Open WebUI",
         "### 汎用",
         "## コマンド一覧",
         "## parser の種類",
@@ -56,7 +57,7 @@ def test_guide_markdown_contains_sections_endpoints_and_examples():
     assert "https://hooks.example/send" in md
     assert "https://hooks.example/<token>" in md
     assert "`fmt`: `markdown` | `html` | `plaintext`" in md
-    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira`" in md
+    assert "  - `parser`: `auto` | `generic` | `discord` | `slack` | `github` | `jira` | `openwebui`" in md
     assert "GitHub標準WebhookはAuthorizationヘッダーを設定できない" in md
     assert '"content": "Deploy finished"' in md
     for values in SETTING_VALUES.values():
