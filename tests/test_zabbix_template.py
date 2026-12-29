@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import uuid
 
 from ruamel.yaml import YAML
 
@@ -80,5 +81,6 @@ def test_zabbix_template_triggers_and_uuids():
     uuids.extend(item["uuid"] for item in template["items"])
     uuids.extend(t["uuid"] for t in triggers)
     assert all(re.fullmatch(r"[0-9a-f]{32}", u) for u in uuids)
+    assert all(uuid.UUID(u).version == 4 for u in uuids)
     assert len(set(uuids)) == len(uuids)
     assert "token" not in TEMPLATE_PATH.read_text().lower()

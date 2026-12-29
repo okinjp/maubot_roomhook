@@ -5,7 +5,7 @@ zabbix_export:
   - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
     name: Templates/Applications
   templates:
-  - uuid: b629d1bf07c35e37b61e92c0ef52b680
+  - uuid: e8e41957e73d4f5da6c40fae71180b32
     template: 'Webhook Bot Health'
     name: 'Webhook Bot Health'
     description: |-
@@ -22,7 +22,7 @@ zabbix_export:
     groups:
     - name: Templates/Applications
     items:
-    - uuid: 0d186644b8af5dde8b26e6812f870f69
+    - uuid: 3fc8c0a345084443b139e28c8d5b2d53
       name: 'Health endpoint response (raw)'
       type: HTTP_AGENT
       key: webhook.health.raw
@@ -44,7 +44,7 @@ zabbix_export:
       - tag: component
         value: health
       triggers:
-      - uuid: 274c7ced3a735782baac9ac5858bd390
+      - uuid: 66b623f9516f4fb1acdf0135a2c59f3e
         expression: 'nodata(/Webhook Bot Health/webhook.health.raw,{$WEBHOOK.HEALTH.NODATA.PERIOD})=1'
         name: 'Webhook bot health endpoint is unreachable'
         priority: HIGH
@@ -52,7 +52,7 @@ zabbix_export:
         tags:
         - tag: scope
           value: availability
-    - uuid: 26ff3b1bbdce57e0bef22ce85ad83d50
+    - uuid: 782cb6b90f3a426590c1ecaf11ca0bb9
       name: 'Health status'
       type: DEPENDENT
       key: webhook.health.status
@@ -71,7 +71,7 @@ zabbix_export:
       - tag: component
         value: health
       triggers:
-      - uuid: d4852ea5cf7d560cb440801eae09883e
+      - uuid: aabde2b8ab454c95b1c3587bf444895b
         expression: 'find(/Webhook Bot Health/webhook.health.status,,"like","{$WEBHOOK.HEALTH.OK_VALUE}")=0'
         name: 'Webhook bot health check failed'
         priority: HIGH
@@ -79,7 +79,7 @@ zabbix_export:
         tags:
         - tag: scope
           value: availability
-      - uuid: 5db49db6830c553596ecf30a7c27999f
+      - uuid: 46117942d24c4f79877e1263ef93e01f
         expression: 'nodata(/Webhook Bot Health/webhook.health.status,{$WEBHOOK.HEALTH.NODATA.PERIOD})=1'
         name: 'Webhook bot health response could not be parsed'
         priority: WARNING
@@ -87,7 +87,7 @@ zabbix_export:
         tags:
         - tag: scope
           value: availability
-    - uuid: 92ba95b937cc520fbc4105299f80a0e4
+    - uuid: 7ce0d8078bc8414ebc57b431e8bc44d9
       name: 'Health check: plugin'
       type: DEPENDENT
       key: webhook.health.plugin
@@ -106,7 +106,7 @@ zabbix_export:
       - tag: component
         value: health
       triggers:
-      - uuid: 0e1d2450654e5419b1fbb24c0401ef60
+      - uuid: a6243b0956c14ef59639565ae954aaf5
         expression: 'find(/Webhook Bot Health/webhook.health.plugin,,"like","{$WEBHOOK.HEALTH.OK_VALUE}")=0'
         name: 'Webhook bot plugin check failed'
         priority: HIGH
@@ -114,7 +114,7 @@ zabbix_export:
         tags:
         - tag: scope
           value: availability
-    - uuid: a67015c002ad51f0a324a600b4317d96
+    - uuid: 7912f04b63884263b858f0eb137d0bd0
       name: 'Health check: database'
       type: DEPENDENT
       key: webhook.health.database
@@ -133,7 +133,7 @@ zabbix_export:
       - tag: component
         value: health
       triggers:
-      - uuid: 6768e45f95b65ca1afd252f8f472f68f
+      - uuid: 03e363fc343f49c09ac042351b524bdc
         expression: 'find(/Webhook Bot Health/webhook.health.database,,"like","{$WEBHOOK.HEALTH.OK_VALUE}")=0'
         name: 'Webhook bot database check failed'
         priority: HIGH
@@ -141,7 +141,7 @@ zabbix_export:
         tags:
         - tag: scope
           value: availability
-    - uuid: 5670274c8eb558a695c1a6a51166df6e
+    - uuid: c697e7701fba472587c109f5a917c91b
       name: 'Health check: matrix'
       type: DEPENDENT
       key: webhook.health.matrix
@@ -160,7 +160,7 @@ zabbix_export:
       - tag: component
         value: health
       triggers:
-      - uuid: b466c49294585b37a5b34ec202a731fa
+      - uuid: 35cfb5aff06b4ae4803a1b8c69339cd6
         expression: 'find(/Webhook Bot Health/webhook.health.matrix,,"like","{$WEBHOOK.HEALTH.OK_VALUE}")=0'
         name: 'Webhook bot Matrix check failed'
         priority: HIGH
