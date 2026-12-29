@@ -175,7 +175,7 @@ zabbix_export:
       value: webhook-bot
     macros:
     - macro: '{$WEBHOOK.HEALTH.URL}'
-      value: 'https://matrix.fediu.casa/webhook/roomhook/health'
+      value: 'https://example.com/webhook/roomhook/health'
       description: '監視するヘルスチェックURL'
     - macro: '{$WEBHOOK.HEALTH.INTERVAL}'
       value: 1m

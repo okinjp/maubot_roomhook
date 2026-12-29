@@ -23,7 +23,7 @@ def test_zabbix_template_structure_macros_and_items():
 
     macros = {m["macro"]: m["value"] for m in template["macros"]}
     assert macros == {
-        "{$WEBHOOK.HEALTH.URL}": "https://matrix.fediu.casa/webhook/roomhook/health",
+        "{$WEBHOOK.HEALTH.URL}": "https://example.com/webhook/roomhook/health",
         "{$WEBHOOK.HEALTH.INTERVAL}": "1m",
         "{$WEBHOOK.HEALTH.TIMEOUT}": "5s",
         "{$WEBHOOK.HEALTH.NODATA.PERIOD}": "3m",
