@@ -457,6 +457,122 @@ def markdown_to_html(md: str) -> str:
 
     return "".join(out)
 
+
+# ---- Discord embeds / components rendering ----
+
+def _truncate_chars(value: Any, limit: int) -> str:
+    s = "" if value is None else str(value)
+    if limit > 0 and len(s) > limit:
+        return s[: max(0, limit - 1)] + "…"
+    return s
+
+
+def _single_line(value: Any) -> str:
+    return re.sub(r"\s+", " ", "" if value is None else str(value)).strip()
+
+
+def _safe_http_url(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    url = value.strip()
+    if not re.match(r"^https?://", url, flags=re.IGNORECASE):
+        return ""
+    if any(ch.isspace() or ch in '"<>\'' for ch in url):
+        return ""
+    # Parentheses break the Markdown [label](url) syntax.
+    return url.replace("(", "%28").replace(")", "%29")
+
+
+def _render_link(label: str, url: str, plain: bool = False) -> str:
+    safe = _safe_http_url(url)
+    if plain:
+        return f"{label} ({safe})" if safe else label
+    if not safe:
+        return escape_md(label)
+    return f"[{escape_md(label)}]({safe})"
+
+
+def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
+    """Render Discord embeds as Markdown/plaintext/HTML."""
+    if not isinstance(embeds, list):
+        return ""
+    plain = fmt == "plaintext"
+    blocks: List[str] = []
+    for emb in embeds:
+        if not isinstance(emb, dict):
+            continue
+        lines: List[str] = []
+
+        author = emb.get("author")
+        if isinstance(author, dict):
+            aname = _single_line(_truncate_chars(author.get("name"), 256))
+            aurl = _safe_http_url(author.get("url"))
+            if aname:
+                link = _render_link(aname, aurl, plain)
+                lines.append(link if plain else f"*{link}*")
+
+        title = _single_line(_truncate_chars(emb.get("title"), 256))
+        if title:
+            turl = _safe_http_url(emb.get("url"))
+            tlink = _render_link(title, turl, plain)
+            lines.append(tlink if plain else f"### {tlink}")
+
+        desc = _truncate_chars(emb.get("description"), 4096).strip()
+        if desc:
+            lines.append(desc)
+
+        fields = emb.get("fields")
+        if isinstance(fields, list):
+            for field in fields:
+                if not isinstance(field, dict):
+                    continue
+                fname = _single_line(_truncate_chars(field.get("name"), 256))
+                fval = _truncate_chars(field.get("value"), 1024).strip()
+                if fname and fval:
+                    if plain:
+                        lines.append(f"{fname}: {fval}")
+                    elif field.get("inline"):
+                        lines.append(f"**{escape_md(fname)}**: {fval}")
+                    else:
+                        lines.append(f"**{escape_md(fname)}**\n{fval}")
+                elif fname:
+                    lines.append(fname if plain else f"**{escape_md(fname)}**")
+                elif fval:
+                    lines.append(fval)
+
+        for key, label in (("thumbnail", "Thumbnail"), ("image", "Image"), ("video", "Video")):
+            media = emb.get(key)
+            if isinstance(media, dict):
+                murl = _safe_http_url(media.get("url"))
+                if murl:
+                    lines.append(f"{label}: {murl}" if plain else f"[{label}]({murl})")
+
+        provider = emb.get("provider")
+        if isinstance(provider, dict):
+            pname = _single_line(_truncate_chars(provider.get("name"), 256))
+            purl = _safe_http_url(provider.get("url"))
+            if pname:
+                plink = _render_link(pname, purl, plain)
+                lines.append(plink if plain else f"*{plink}*")
+
+        footer = emb.get("footer")
+        footer_text = ""
+        if isinstance(footer, dict):
+            footer_text = _single_line(_truncate_chars(footer.get("text"), 2048))
+        ts = format_embed_timestamp(emb.get("timestamp"))
+        tail = [part for part in (footer_text, ts) if part]
+        if tail:
+            joined = " • ".join(tail)
+            lines.append(joined if plain else f"*{joined}*")
+
+        if lines:
+            blocks.append("\n".join(lines))
+    md = "\n\n---\n\n".join(blocks)
+    if fmt == "html":
+        return markdown_to_html(md)
+    return md
+
+
 # ---------------- config ----------------
 
 class PluginConfig(BaseProxyConfig):
@@ -1949,13 +2065,20 @@ class RoomWebhooksPlugin(Plugin):
             return (ok, err)
 
         body, title = extract_message(data)
-        if body is not None:
+        embeds_text = render_embeds(data.get("embeds"), fmt)
+        parts: List[str] = []
+        if body is not None and str(body).strip() != "":
             text_out = str(body)
             if title and fmt == "markdown":
                 text_out = f"**{title}**\n{text_out}"
             elif title and fmt == "plaintext":
                 text_out = f"{title}\n{text_out}"
-            for chunk in self._capped_chunks(text_out):
+            parts.append(text_out)
+        if embeds_text:
+            parts.append(embeds_text)
+        if parts:
+            combined = "\n\n".join(parts)
+            for chunk in self._capped_chunks(combined):
                 ok, err = await self._send_profiled_content(room, row, chunk, fmt, msgtype, data, prefix_enabled)
                 if not ok:
                     return False, err
