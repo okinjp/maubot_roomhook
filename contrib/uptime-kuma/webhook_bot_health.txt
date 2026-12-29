@@ -3,7 +3,8 @@ Uptime Kuma 死活監視設定例: Webhook Bot Health (HTTP(s) - Json Query)
 
 Monitor Type: HTTP(s) - Json Query
 Friendly Name: Webhook Bot Health
-URL: https://example.com/webhook/roomhook/health  # 実際のホストに変更してください
+URL: https://example.com/webhook/roomhook/health
+  ※ example.com は実際のホストに変更してください
 Heartbeat Interval: 60 seconds
 Retries: 2 (利用可能な場合)
 Request Timeout: 10 seconds
@@ -42,7 +43,7 @@ Tags: matrix, maubot, webhook
 コンポーネント別モニターを追加する場合 (任意)
 ----------------------------------------------
 Monitor Type: HTTP(s) - Json Query
-URL: https://example.com/webhook/roomhook/health  # 実際のホストに変更してください
+URL: https://example.com/webhook/roomhook/health
 Accepted Status Codes: 200
 
 Webhook Bot DB:
