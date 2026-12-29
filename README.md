@@ -57,6 +57,37 @@ afterwards if that is not what you want.
 
 Works in v12 rooms since Maubot works in v12 rooms..
 
+### Discord-compatible payloads
+
+The webhook endpoint accepts Discord-style JSON payloads in addition to the
+generic message fields:
+
+- `content` is rendered as Markdown, and `embeds` are rendered into the same
+  message (title, description, fields, author, footer, timestamp, image,
+  thumbnail and video links; colors and other visual-only fields are ignored).
+- `components` are rendered statically: link buttons become links, while
+  non-link buttons and select menus are shown as text. Interaction callbacks are
+  not supported.
+- `username`, `avatar_url` and `icon_url` override the hook's display name and
+  avatar for that message. Remote avatars must be public HTTPS images up to
+  512 KiB and are uploaded to Matrix media and cached.
+- Discord tokens such as `<@user>`, `<@&role>`, `<#channel>`, custom emoji
+  (`<:name:id>`) and `<t:epoch:style>` timestamps are converted to readable
+  text. Discord's `||spoiler||`, `__underline__`, `-# subtext` and `>>>`
+  blockquote Markdown are supported.
+- Attachments can be sent as `multipart/form-data` with a `payload_json` field
+  and `files[n]` parts. Files are uploaded as Matrix media events after the
+  text/embed message. The whole request (including attachments) is subject to
+  `max_body_bytes`.
+- Add `?wait=true` (or `?wait=1`) to receive HTTP 200 with a simplified Discord
+  message object: the first Matrix event ID, room ID, content, timestamp and
+  uploaded attachments (Matrix event ID, filename, size, content type and
+  `mxc://` URL). Without `wait`, successful deliveries still return HTTP 204.
+
+These features are a compatibility bridge, not a full Discord webhook server:
+Discord snowflake IDs, interaction responses, editing/deleting messages and
+other Discord API features are not emulated.
+
 ### Install
 
 Grab the latest `.mbp` from the

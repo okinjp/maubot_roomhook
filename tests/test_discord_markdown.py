@@ -38,6 +38,12 @@ def test_discord_timestamp_token_in_markdown():
     assert "2026-12-29 02:00 UTC" in out
 
 
+def test_discord_timestamp_rejects_unrepresentable_epoch():
+    assert format_discord_timestamp("99999999999999999999", "f") == (
+        "<t:99999999999999999999:f>"
+    )
+
+
 def test_discord_spoiler_and_underline():
     out = markdown_to_html("||secret <b>|| and __under__")
     assert '<span data-mx-spoiler>secret &lt;b&gt;</span>' in out

@@ -173,7 +173,10 @@ def format_discord_timestamp(raw_ts: Any, style: Optional[str] = None,
     except Exception:
         return f"<t:{raw_ts}:{style or 'f'}>"
     style = style or "f"
-    dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
+    try:
+        dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return f"<t:{raw_ts}:{style}>"
     if style == "t":
         return dt.strftime("%H:%M UTC")
     if style == "T":
@@ -2062,7 +2065,7 @@ class RoomWebhooksPlugin(Plugin):
                 return ""
             try:
                 timeout = ClientTimeout(total=10)
-                headers = {"User-Agent": "maubot-roomhook/0.4.4"}
+                headers = {"User-Agent": "maubot-roomhook/0.5.0"}
                 async with self.http.get(
                     url, timeout=timeout, allow_redirects=False, headers=headers
                 ) as resp:
