@@ -6,6 +6,7 @@ happens in ``plugin.bot`` so existing Discord/generic behaviour is preserved.
 """
 
 from dataclasses import dataclass, field
+import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -498,6 +499,14 @@ def _github_card(event: str, data: Dict[str, Any]) -> Card:
 
 def adapt_github(data: Dict[str, Any], headers: Optional[Dict[str, Any]] = None) -> NormalizedMessage:
     data = data if isinstance(data, dict) else {}
+    # Legacy GitHub webhooks may deliver form-encoded `payload=<json>`.
+    if isinstance(data.get("payload"), str) and set(data) <= {"payload"}:
+        try:
+            parsed = json.loads(data["payload"])
+            if isinstance(parsed, dict):
+                data = parsed
+        except Exception:
+            pass
     event = _one_line(header_value(headers, "X-GitHub-Event"), 80).lower()
     if not event:
         if "zen" in data:

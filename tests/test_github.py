@@ -528,3 +528,24 @@ def test_github_gray_conclusion_and_release_draft_and_bad_commits():
     push_card = adapted("push", push).embeds[0]
     assert push_card.title == "o/r: Push to v1"
     assert "- `abc` ok" in push_card.description
+
+
+def test_github_form_encoded_payload_json_is_expanded():
+    import json
+
+    payload = {"payload": json.dumps({
+        "action": "opened",
+        "issue": {
+            "number": 5,
+            "title": "Form payload",
+            "html_url": "https://github.com/o/r/issues/5",
+            "state": "open",
+        },
+        "repository": repo(),
+        "sender": user(),
+    })}
+    card = adapted("issues", payload).embeds[0]
+    assert card.title == "Issue #5 opened: Form payload"
+    # Non-JSON/extra form fields are left untouched and degrade safely.
+    msg = adapt_github({"payload": "not-json"}, {"X-GitHub-Event": "unknown"})
+    assert msg.embeds[0].title == "GitHub event: unknown"
