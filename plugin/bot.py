@@ -333,11 +333,11 @@ MD_BLOCK_TAGS = ("<pre", "<ul", "<ol", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6",
 def _escape_html(s: str) -> str:
     return html.escape(s, quote=False)
 
-EMBED_BAR_START_RE = re.compile(r"^<!--\s*mx-embed-bar:(#[0-9A-Fa-f]{6})\s*-->$")
-EMBED_BAR_END_RE = re.compile(r"^<!--\s*/mx-embed-bar\s*-->$")
-EMBED_BAR_MARKER_LINE_RE = re.compile(
-    r"^\s*<!--\s*(?:mx-embed-bar:#[0-9A-Fa-f]{6}|/mx-embed-bar)\s*-->\s*$"
+EMBED_CARD_MARKER_LINE_RE = re.compile(
+    r"^\s*<!--\s*(?:mx-embed-card(?::#[0-9A-Fa-f]{6})?|/mx-embed-card)\s*-->\s*$"
 )
+EMBED_COLOR_OPEN_RE = re.compile(r"\x01MXCS:([0-9A-Fa-f]{6})\x02")
+EMBED_COLOR_CLOSE = "\x01MXCE\x02"
 
 
 def _embed_color_hex(color: Any) -> Optional[str]:
@@ -360,12 +360,19 @@ def _embed_color_hex(color: Any) -> Optional[str]:
     return f"#{value:06X}"
 
 
+def _embed_color_mark(text: str, color: Optional[str]) -> str:
+    if not color:
+        return text
+    return f"\x01MXCS:{color[1:].upper()}\x02{text}{EMBED_COLOR_CLOSE}"
+
+
 def strip_embed_markers(text: str) -> str:
     if not text:
         return "" if text is None else str(text)
+    s = EMBED_COLOR_OPEN_RE.sub("", str(text)).replace(EMBED_COLOR_CLOSE, "")
     return "\n".join(
-        line for line in str(text).split("\n")
-        if not EMBED_BAR_MARKER_LINE_RE.match(line)
+        line for line in s.split("\n")
+        if not EMBED_CARD_MARKER_LINE_RE.match(line)
     )
 
 
@@ -391,17 +398,17 @@ def markdown_to_html(md: str) -> str:
         return ""
     text = str(md).replace("\r\n", "\n").replace("\r", "\n")
 
-    # Embed color-bar markers are generated internally by render_embeds().
-    # Hide them from HTML escaping/inline passes and handle them line-wise.
+    # Embed card markers and color spans are generated internally by
+    # render_embeds(). Hide the markers from HTML escaping and handle the
+    # card wrappers line-wise.
     def _hide_embed_marker(m):
         marker = m.group(0).strip()
-        m_start = EMBED_BAR_START_RE.match(marker)
-        if m_start:
-            return f"\x00MXEMBEDSTART{m_start.group(1)}\x00"
-        return "\x00MXEMBEDEND\x00"
+        if marker.startswith("<!-- /"):
+            return "\x00MXEMBEDEND\x00"
+        return "\x00MXEMBEDSTART\x00"
 
     text = re.sub(
-        r"(?m)^[ \t]*<!--\s*(?:mx-embed-bar:#[0-9A-Fa-f]{6}|/mx-embed-bar)\s*-->[ \t]*$",
+        r"(?m)^[ \t]*<!--\s*(?:mx-embed-card(?::#[0-9A-Fa-f]{6})?|/mx-embed-card)\s*-->[ \t]*$",
         _hide_embed_marker,
         text,
     )
@@ -497,12 +504,7 @@ def markdown_to_html(md: str) -> str:
     bq_lines: List[str] = []
     pre_lines: List[str] = []
     in_pre = False
-    card_color: Optional[str] = None
-
-    def bar_prefix() -> str:
-        if not card_color:
-            return ""
-        return f'<span data-mx-color="{card_color}">▌</span> '
+    in_card = False
 
     def flush_plain() -> None:
         nonlocal plain_lines
@@ -538,18 +540,21 @@ def markdown_to_html(md: str) -> str:
                 in_pre = False
             continue
 
-        m_marker = re.match(r"^\x00MXEMBEDSTART(#[0-9A-Fa-f]{6})\x00$", stripped)
-        if m_marker:
+        if stripped == "\x00MXEMBEDSTART\x00":
             flush_plain()
             flush_list()
             flush_bq()
-            card_color = m_marker.group(1)
+            if not in_card:
+                blocks.append("<blockquote>")
+                in_card = True
             continue
         if stripped == "\x00MXEMBEDEND\x00":
             flush_plain()
             flush_list()
             flush_bq()
-            card_color = None
+            if in_card:
+                blocks.append("</blockquote>")
+                in_card = False
             continue
 
         if not stripped:
@@ -584,7 +589,7 @@ def markdown_to_html(md: str) -> str:
             flush_list()
             flush_bq()
             level = len(m_h.group(1))
-            blocks.append(f"<h{level}>{bar_prefix()}{m_h.group(2)}</h{level}>")
+            blocks.append(f"<h{level}>{m_h.group(2)}</h{level}>")
             continue
 
         # Blockquote line: leading ">" (escaped to &gt; in step 1)
@@ -592,7 +597,7 @@ def markdown_to_html(md: str) -> str:
         if m_bq:
             flush_plain()
             flush_list()
-            bq_lines.append(bar_prefix() + m_bq.group(1))
+            bq_lines.append(m_bq.group(1))
             continue
 
         # Discord subtext: -# text
@@ -601,7 +606,7 @@ def markdown_to_html(md: str) -> str:
             flush_plain()
             flush_list()
             flush_bq()
-            blocks.append(f"<small>{bar_prefix()}{m_sub.group(1)}</small>")
+            blocks.append(f"<small>{m_sub.group(1)}</small>")
             continue
 
         # Ordered list: "1. item"
@@ -612,7 +617,7 @@ def markdown_to_html(md: str) -> str:
             if list_kind != "ol":
                 flush_list()
                 list_kind = "ol"
-            list_items.append(f"<li>{bar_prefix()}{m_ol.group(1)}</li>")
+            list_items.append(f"<li>{m_ol.group(1)}</li>")
             continue
 
         # Unordered list: "- item" or "* item"
@@ -623,20 +628,26 @@ def markdown_to_html(md: str) -> str:
             if list_kind != "ul":
                 flush_list()
                 list_kind = "ul"
-            list_items.append(f"<li>{bar_prefix()}{m_ul.group(1)}</li>")
+            list_items.append(f"<li>{m_ul.group(1)}</li>")
             continue
 
         # Plain line
         flush_list()
         flush_bq()
-        plain_lines.append(bar_prefix() + ln)
+        plain_lines.append(ln)
 
     flush_plain()
     flush_list()
     flush_bq()
     if pre_lines:
         blocks.append("\n".join(pre_lines))
-    return "".join(blocks)
+    html_out = "".join(blocks)
+    html_out = EMBED_COLOR_OPEN_RE.sub(
+        lambda m: f'<span data-mx-color="#{m.group(1).upper()}">',
+        html_out,
+    )
+    html_out = html_out.replace(EMBED_COLOR_CLOSE, "</span>")
+    return html_out
 
 
 # ---- Discord embeds / components rendering ----
@@ -692,13 +703,21 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
                 link = _render_link(aname, aurl, plain)
                 lines.append(link if plain else f"*{link}*")
 
+        color = _embed_color_hex(emb.get("color")) if not plain else None
         title = _single_line(_truncate_chars(emb.get("title"), 256))
         if title:
             turl = _safe_http_url(emb.get("url"))
-            tlink = _render_link(title, turl, plain)
-            lines.append(tlink if plain else f"### {tlink}")
+            if plain or not color:
+                title_md = title
+                swatch = ""
+            else:
+                first_word, sep, rest = title.partition(" ")
+                title_md = _embed_color_mark(first_word, color) + (sep + rest if sep else "")
+                swatch = _embed_color_mark("■", color) + " "
+            tlink = _render_link(title_md, turl, plain)
+            lines.append(tlink if plain else f"{swatch}**{tlink}**")
 
-        desc = _truncate_chars(emb.get("description"), 4096).strip()
+        desc = _truncate_chars(emb.get("description"), 4096).replace("\r\n", "\n").replace("\r", "\n").strip()
         if desc:
             lines.append(desc)
 
@@ -749,13 +768,11 @@ def render_embeds(embeds: Any, fmt: str = "markdown") -> str:
         if lines:
             block = "\n".join(lines)
             if fmt != "plaintext":
-                color = _embed_color_hex(emb.get("color"))
-                if color:
-                    block = (
-                        f"<!-- mx-embed-bar:{color} -->\n"
-                        f"{block}\n"
-                        "<!-- /mx-embed-bar -->"
-                    )
+                block = (
+                    "<!-- mx-embed-card -->\n"
+                    f"{block}\n"
+                    "<!-- /mx-embed-card -->"
+                )
             blocks.append(block)
     md = "\n\n---\n\n".join(blocks)
     if fmt == "html":
@@ -2352,126 +2369,6 @@ class RoomWebhooksPlugin(Plugin):
             chunks[-1] += f"\n… [truncated: {dropped} more chunk(s) dropped]"
         return chunks
 
-    async def _send_preview_cards(
-        self,
-        room: RoomID,
-        row: Dict[str, Any],
-        data: Dict[str, Any],
-        msgtype: str,
-    ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
-        """TEMPORARY preview helper: send embed card layout variants to a room."""
-        embeds = data.get("embeds")
-        if not isinstance(embeds, list) or not embeds or not isinstance(embeds[0], dict):
-            return False, "bad_request", None
-        emb = embeds[0]
-        title = _single_line(_truncate_chars(emb.get("title"), 256))
-        url = _safe_http_url(emb.get("url"))
-        desc = _truncate_chars(emb.get("description"), 4096)
-        desc = desc.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-        color = _embed_color_hex(emb.get("color")) or "#FFC859"
-        esc_title = _escape_html(title)
-        if url:
-            safe_url = html.escape(html.unescape(url), quote=True)
-            title_html = f'<a href="{safe_url}" rel="noreferrer noopener">{esc_title}</a>'
-        else:
-            title_html = esc_title
-        desc_html = "<br>\n".join(_escape_html(line) for line in desc.split("\n"))
-        swatch = f'<span data-mx-color="{color}">■</span> '
-        colored_title = (
-            f'<a href="{html.escape(html.unescape(url), quote=True)}" '
-            f'rel="noreferrer noopener"><span data-mx-color="{color}">{esc_title}</span></a>'
-            if url else f'<span data-mx-color="{color}">{esc_title}</span>'
-        )
-        first_word, _, rest_title = title.partition(" ")
-        first_esc = _escape_html(first_word)
-        rest_esc = _escape_html(rest_title)
-        space_html = " " if rest_title else ""
-        def _linked_title(inner_html: str) -> str:
-            if url:
-                return (
-                    f'<a href="{html.escape(html.unescape(url), quote=True)}" '
-                    f'rel="noreferrer noopener">{inner_html}</a>'
-                )
-            return inner_html
-        first_word_color = _linked_title(
-            f'<span data-mx-color="{color}">{first_esc}</span>{space_html}{rest_esc}'
-        )
-        first_word_bg = _linked_title(
-            f'<span data-mx-bg-color="{color}">{first_esc}</span>{space_html}{rest_esc}'
-        )
-        variants = [
-            (
-                "A: blockquote + color square + strong title",
-                f"<blockquote><p>{swatch}<strong>{title_html}</strong><br>\n"
-                f"{desc_html}</p></blockquote>",
-                f"{title}\n{desc}",
-            ),
-            (
-                "B: blockquote + color square + h3 title",
-                f"<blockquote><h3>{swatch}{title_html}</h3>"
-                f"<p>{desc_html}</p></blockquote>",
-                f"{title}\n{desc}",
-            ),
-            (
-                "C: blockquote + colored title text",
-                f"<blockquote><h3>{colored_title}</h3>"
-                f"<p>{desc_html}</p></blockquote>",
-                f"{title}\n{desc}",
-            ),
-        ]
-        d_md = render_embeds([emb], "markdown")
-        d_html = markdown_to_html(d_md)
-        variants.append((
-            "D: current per-line bar",
-            d_html,
-            strip_embed_markers(d_md),
-        ))
-        variants.append((
-            "E: A + first title word colored text",
-            f"<blockquote><p>{swatch}<strong>{first_word_color}</strong><br>\n"
-            f"{desc_html}</p></blockquote>",
-            f"{title}\n{desc}",
-        ))
-        variants.append((
-            "F: A + first title word colored background",
-            f"<blockquote><p>{swatch}<strong>{first_word_bg}</strong><br>\n"
-            f"{desc_html}</p></blockquote>",
-            f"{title}\n{desc}",
-        ))
-        if data.get("_preview_cards") == "v2":
-            variants = variants[-2:]
-        try:
-            prof_id, prof_dn, prof_av = await self._resolve_profile_for_message(row, data)
-        except Exception:
-            prof_id, prof_dn, prof_av = None, row.get("displayname") or row.get("name") or "webhook", ""
-        event_ids: List[str] = []
-        for label, card_html, card_plain in variants:
-            preview_html = f"<p><strong>Preview {label}</strong></p>{card_html}"
-            preview_plain = f"Preview {label}\n{card_plain}"
-            mec = TextMessageEventContent(
-                msgtype=msgtype,
-                body=preview_plain,
-                format=Format.HTML,
-                formatted_body=preview_html,
-            )
-            mec["com.beeper.per_message_profile"] = {
-                "id": prof_id,
-                "displayname": prof_dn,
-                "avatar_url": prof_av,
-                "has_fallback": False,
-            }
-            ev_id = await self.client.send_message(room, mec)
-            if ev_id:
-                event_ids.append(str(ev_id))
-        info = {
-            "event_id": event_ids[0] if event_ids else None,
-            "event_ids": event_ids,
-            "attachments": [],
-            "content": "preview cards sent",
-            "room_id": str(room),
-        }
-        return True, None, info
-
     async def _render_and_send(
         self, row: Dict[str, Any], data: Dict[str, Any]
     ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
@@ -2486,9 +2383,6 @@ class RoomWebhooksPlugin(Plugin):
                 f"allow_html_format is disabled; falling back to plaintext"
             )
             fmt = "plaintext"
-
-        if isinstance(data, dict) and data.get("_preview_cards") in ("v1", "v2"):
-            return await self._send_preview_cards(room, row, data, msgtype)
 
         raw_files = data.get("_files")
         files = [f for f in raw_files if isinstance(f, dict)] if isinstance(raw_files, list) else []

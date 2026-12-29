@@ -2,7 +2,7 @@
 
 import asyncio
 
-from plugin.bot import render_embeds
+from plugin.bot import markdown_to_html, render_embeds, strip_embed_markers
 from tests.helpers import FakeClient, make_plugin, make_row
 
 
@@ -31,7 +31,9 @@ def test_render_embeds_markdown_fields_and_links():
         "thumbnail": {"url": "https://example.com/thumb.png"},
     }]
     md = render_embeds(embeds, "markdown")
-    assert "### [Deploy finished](https://example.com/deploy/1)" in md
+    assert "<!-- mx-embed-card -->" in md
+    clean = strip_embed_markers(md)
+    assert "■ **[Deploy finished](https://example.com/deploy/1)**" in clean
     assert "[Deployer](https://example.com/bot)" in md
     assert "Version **1.2.3** is live" in md
     assert "**Environment**: production" in md
@@ -40,6 +42,12 @@ def test_render_embeds_markdown_fields_and_links():
     assert "[Thumbnail](https://example.com/thumb.png)" in md
     assert "ci.example.com" in md
     assert "2026-12-29 02:00 UTC" in md
+
+    html = markdown_to_html(md)
+    assert "<blockquote>" in html
+    assert '<span data-mx-color="#2ECC71">■</span>' in html
+    assert '<span data-mx-color="#2ECC71">Deploy</span> finished' in html
+    assert 'href="https://example.com/deploy/1"' in html
 
 
 def test_render_embeds_plaintext_has_no_markdown_markers():
@@ -118,8 +126,9 @@ def test_multiple_embeds_are_separated_by_hr():
     ok, err = deliver(p, data)[:2]
     assert ok and err is None
     html = client.sent[0][1].formatted_body
-    assert "<h3>One</h3>" in html
-    assert "<h3>Two</h3>" in html
+    assert html.count("<blockquote>") == 2
+    assert "<strong>One</strong>" in html
+    assert "<strong>Two</strong>" in html
     assert "<hr>" in html
 
 
@@ -177,115 +186,54 @@ def test_zabbix_embed_payload_with_crlf_and_http_link():
     content = client.sent[0][1]
     assert "Data received" not in content.body
     assert "Data received" not in content.formatted_body
-    assert "### [Problem: メモリ使用率80%]" in content.body
+    assert "■ **[Problem: メモリ使用率80%]" in content.body
     assert "<!--" not in content.body
-    assert "triggerid=33319&amp;eventid=602620" in content.formatted_body
-    assert 'data-mx-color="#FFC859">▌</span>' in content.formatted_body
-    assert "Problem started at 16:48:48 on 2026.12.28" in content.formatted_body
-    assert "Problem name: メモリ使用率80%<br>" in content.formatted_body
-    assert "Host: yojo-art-dev" in content.formatted_body
-    assert "Original problem ID: 602620" in content.formatted_body
-    assert "16762969" not in content.formatted_body
+    html = content.formatted_body
+    assert html.startswith("<p><strong data-mx-profile-fallback>hook: </strong></p><blockquote>")
+    assert html.endswith("</blockquote>")
+    assert "triggerid=33319&amp;eventid=602620" in html
+    assert '<span data-mx-color="#FFC859">■</span>' in html
+    assert '<strong><a href="http://zabbix.lan/tr_events.php?triggerid=33319&amp;eventid=602620" rel="noreferrer noopener"><span data-mx-color="#FFC859">Problem:</span> メモリ使用率80%</a></strong>' in html
+    assert "Problem started at 16:48:48 on 2026.12.28<br>" in html
+    assert "Problem name: メモリ使用率80%<br>" in html
+    assert "Host: yojo-art-dev<br>" in html
+    assert "Severity: Warning<br>" in html
+    assert "Operational data: 69.45 %<br>" in html
+    assert "Original problem ID: 602620" in html
+    assert "▌" not in html
+    assert "16762969" not in html
 
 
-def test_embed_color_bar_is_validated_and_rendered_in_html():
-    from plugin.bot import markdown_to_html, render_embeds
-
+def test_embed_color_is_validated_and_rendered_in_html():
     html = render_embeds([{
-        "title": "Alert",
+        "title": "Alert now",
         "color": 0x2ECC71,
         "description": "line one\nline two",
     }], "html")
-    assert 'data-mx-color="#2ECC71"' in html
-    assert "line one<br>" in html
+    assert '<span data-mx-color="#2ECC71">■</span>' in html
+    assert '<span data-mx-color="#2ECC71">Alert</span> now' in html
+    assert "line one<br>line two" in html
+    assert html.startswith("<blockquote>") and html.endswith("</blockquote>")
 
     for invalid in (None, True, -1, 0x1000000, "red", "", "#GGGGGG", []):
         html = render_embeds([{"title": "No bar", "color": invalid}], "html")
         assert "data-mx-color" not in html, invalid
+        assert "■" not in html
 
-    html_hex = render_embeds([{"title": "Hex", "color": "#2ecc71"}], "html")
-    assert 'data-mx-color="#2ECC71"' in html_hex
+    html_hex = render_embeds([{"title": "Hex value", "color": "#2ecc71"}], "html")
+    assert '<span data-mx-color="#2ECC71">■</span>' in html_hex
+    assert '<span data-mx-color="#2ECC71">Hex</span> value' in html_hex
 
     plain = render_embeds([{"title": "Plain", "color": 0xFFC859}], "plaintext")
     assert "<!--" not in plain
     assert "data-mx-color" not in plain
-
-    from plugin.bot import strip_embed_markers
+    assert "■" not in plain
 
     assert strip_embed_markers(None) == ""
     assert strip_embed_markers("") == ""
 
 
-def test_temporary_preview_cards_send_all_variants():
-    client = FakeClient()
-    p = make_plugin(client=client)
-
-    async def profile(row, data):
-        return ("id", "zabbix", "")
-
-    p._resolve_profile_for_message = profile
-    ok, err, info = asyncio.run(p._send_preview_cards(
-        "!room:hs",
-        make_row(),
-        {
-            "embeds": [{
-                "title": "Problem: メモリ使用率80%",
-                "url": "http://zabbix.lan/a?x=1&y=2",
-                "description": "line one\r\nline two",
-                "color": 16762969,
-            }],
-            "_preview_cards": "v1",
-        },
-        "m.notice",
-    ))
-    assert ok is True and err is None
-    assert len(client.sent) == 6
-    assert len(info["event_ids"]) == 6
-    htmls = [c.formatted_body for _, c in client.sent]
-    assert "Preview A:" in htmls[0]
-    assert "<blockquote>" in htmls[0] and "data-mx-color=\"#FFC859\"" in htmls[0]
-    assert "<h3>" in htmls[1]
-    assert "line one<br>" in htmls[1]
-    assert "Preview C:" in htmls[2]
-    assert "Preview D:" in htmls[3]
-    assert "Preview E:" in htmls[4]
-    assert 'data-mx-color="#FFC859">Problem:</span>' in htmls[4]
-    assert "Preview F:" in htmls[5]
-    assert 'data-mx-bg-color="#FFC859">Problem:</span>' in htmls[5]
-
-    client2 = FakeClient()
-    p2 = make_plugin(client=client2)
-    p2._resolve_profile_for_message = profile
-    ok, err, info = asyncio.run(p2._send_preview_cards(
-        "!room:hs",
-        make_row(),
-        {
-            "embeds": [{"title": "Alert only"}],
-            "_preview_cards": "v2",
-        },
-        "m.notice",
-    ))
-    assert ok is True and err is None
-    assert len(client2.sent) == 2
-
-
-def test_temporary_preview_cards_branch_is_wired_in_render_and_send():
-    client = FakeClient()
-    p = make_plugin(client=client)
-
-    async def profile(row, data):
-        return ("id", "zabbix", "")
-
-    p._resolve_profile_for_message = profile
-    ok, err, info = asyncio.run(
-        p._render_and_send(
-            make_row(),
-            {
-                "_preview_cards": "v2",
-                "embeds": [{"title": "Problem: test", "color": 16762969}],
-            },
-        )
-    )
-    assert ok is True and err is None
-    assert len(client.sent) == 2
-    assert info["content"] == "preview cards sent"
+def test_embed_title_without_space_colors_entire_first_word():
+    html = render_embeds([{"title": "OnlyWord", "color": 0x112233}], "html")
+    assert '<span data-mx-color="#112233">OnlyWord</span>' in html
+    assert '■</span>' in html
