@@ -30,7 +30,9 @@ from .payloads import (
 from .discord_adapter import adapt_discord
 from .slack_adapter import adapt_slack
 from .jira_adapter import adapt_jira
-from .guide import SETTING_VALUES, render_guide_markdown, render_help_markdown
+from .guide import (
+    GUIDE_TITLE, SETTING_VALUES, render_guide_markdown, render_help_markdown,
+)
 
 # ---------------- utils ----------------
 
@@ -1128,6 +1130,7 @@ class PluginConfig(BaseProxyConfig):
         h.copy("health_enabled")
         h.copy("health_cache_seconds")
         h.copy("health_matrix_timeout")
+        h.copy("operator_url")
         h.copy("fetch_remote_media")
         h.copy("remote_media_max_bytes")
         h.copy("remote_media_max_width")
@@ -1579,6 +1582,9 @@ class RoomWebhooksPlugin(Plugin):
     def _guide_bot_id(self) -> str:
         return str(getattr(self.client, "mxid", "") or "").strip()
 
+    def _guide_operator_url(self) -> str:
+        return str(self.config.get("operator_url", "") or "").strip()
+
     @webhook.subcommand(name="help", help="Show help")
     async def webhook_help(self, evt: MessageEvent) -> None:
         if not await self._require_local_cmd(evt):
@@ -1667,14 +1673,16 @@ class RoomWebhooksPlugin(Plugin):
     @web.get("/guide")
     async def handle_guide(self, req: Request) -> Response:
         base = str(self.webapp_url or "").rstrip("/")
-        inner = markdown_to_html(render_guide_markdown(base, self._guide_bot_id()))
+        inner = markdown_to_html(
+            render_guide_markdown(base, self._guide_bot_id(), self._guide_operator_url())
+        )
         page = (
             "<!doctype html>\n"
             "<html lang=\"ja\">\n"
             "<head>\n"
             "<meta charset=\"utf-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-            "<title>Webhook 使い方</title>\n"
+            f"<title>{html.escape(GUIDE_TITLE)}</title>\n"
             "<style>\n"
             ":root { color-scheme: light dark; }\n"
             "body { font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; "
@@ -1704,7 +1712,9 @@ class RoomWebhooksPlugin(Plugin):
         base = str(self.webapp_url or "").rstrip("/")
         return Response(
             status=200,
-            text=render_guide_markdown(base, self._guide_bot_id()),
+            text=render_guide_markdown(
+                base, self._guide_bot_id(), self._guide_operator_url()
+            ),
             content_type="text/markdown",
         )
 

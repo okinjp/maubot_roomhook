@@ -1,6 +1,9 @@
 """Single source for user-facing help/guide text (Matrix and web)."""
 
+import re
 from typing import Dict, Tuple
+
+GUIDE_TITLE = "Matrix Webhook 使い方"
 
 SETTING_VALUES: Dict[str, Tuple[str, ...]] = {
     "fmt": ("markdown", "html", "plaintext"),
@@ -55,11 +58,22 @@ def render_help_markdown(base_url: str = "", bot_id: str = "") -> str:
     )
 
 
-def render_guide_markdown(base_url: str = "", bot_id: str = "") -> str:
+def _operator_link(operator_url: str = "") -> str:
+    url = (operator_url or "").strip()
+    if not re.fullmatch(r"https://?[^\s<>\"\'()]+", url, re.IGNORECASE):
+        return ""
+    return f"運用者: [{url}]({url})"
+
+
+def render_guide_markdown(
+    base_url: str = "", bot_id: str = "", operator_url: str = ""
+) -> str:
     base = (base_url or "").rstrip("/")
     bot_label = _bot_label(bot_id)
     bot_plain = _bot_label(bot_id, with_markup=False)
-    return f"""# Webhook 使い方
+    operator = _operator_link(operator_url)
+    operator_block = f"\n\n---\n\n{operator}" if operator else ""
+    return f"""# {GUIDE_TITLE}
 
 ## クイックスタート
 
@@ -214,5 +228,5 @@ Jira Cloud Webhook URLに `{base}/<token>` を設定します。
 - `!webhook save <name>` でトークン投稿を早めに削除してください
 - Path token URLはアクセスログに残る可能性があります
 - 漏洩したら `!webhook rotate <name>` で再発行してください
-- 不要になったフックは `!webhook delete <name>` で削除してください
+- 不要になったフックは `!webhook delete <name>` で削除してください{operator_block}
 """

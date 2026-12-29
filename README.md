@@ -19,6 +19,8 @@ Markdown版: `https://<host>/webhook/roomhook/guide.md`
 対応形式: Discord / Slack / GitHub / Jira / 汎用。
 `parser` は `auto|discord|slack|github|jira|generic` を指定できます（省略時は `auto`）。
 
+Webガイドの末尾には設定 `operator_url` を設定すると運用者リンクを表示できます（空欄時は非表示）。
+
 `!webhook set <name> <key> <value>` の設定値:
 
 - `fmt`: `markdown` | `html` | `plaintext`

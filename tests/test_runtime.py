@@ -67,6 +67,7 @@ def test_plugin_config_copies_all_known_keys_from_base():
         "health_enabled",
         "health_cache_seconds",
         "health_matrix_timeout",
+        "operator_url",
     ):
         assert key in cfg, key
     assert cfg["message_format"] == "markdown"
@@ -76,6 +77,7 @@ def test_plugin_config_copies_all_known_keys_from_base():
     assert cfg["health_enabled"] is True
     assert cfg["health_cache_seconds"] == 5
     assert cfg["health_matrix_timeout"] == 3
+    assert cfg["operator_url"] == ""
     assert len(saved) == 1
 
 

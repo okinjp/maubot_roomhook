@@ -42,3 +42,7 @@ remote_media_display_max_height: 640
 health_enabled: true
 health_cache_seconds: 5
 health_matrix_timeout: 3
+
+# Operator/contact URL shown as a link at the end of the web guide.
+# Empty = hidden.
+operator_url: ""
