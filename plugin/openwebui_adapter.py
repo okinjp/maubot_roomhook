@@ -64,6 +64,40 @@ def _scalar_text(value: Any) -> str:
     return _md_escape(_truncate(value, 2000))
 
 
+def _flatten_dict_entry(
+    key: Any, val: Any, indent: int, depth: int
+) -> List[str]:
+    pad = "  " * indent
+    k = _md_escape(_one_line(key, 200))
+    if isinstance(val, (dict, list)) and val:
+        lines = [f"{pad}- **{k}**:"]
+        lines.extend(_flatten_value(val, indent + 1, depth + 1))
+        return lines
+    return [f"{pad}- **{k}**: {_scalar_text(val)}"]
+
+
+def _flatten_dict_item(value: Dict[str, Any], indent: int, depth: int) -> List[str]:
+    """Flatten a dict used as a list item, keeping it under one bullet."""
+    items = list(value.items())
+    if not items:
+        pad = "  " * indent
+        return [f"{pad}- {_scalar_text(value)}"]
+    # Prefer a scalar headline so sibling keys don't appear nested under a
+    # nested object/list.
+    first_idx = next(
+        (
+            i for i, (_, val) in enumerate(items)
+            if not (isinstance(val, (dict, list)) and val)
+        ),
+        0,
+    )
+    first_key, first_val = items[first_idx]
+    lines = _flatten_dict_entry(first_key, first_val, indent, depth)
+    for key, val in items[:first_idx] + items[first_idx + 1:]:
+        lines.extend(_flatten_dict_entry(key, val, indent + 1, depth + 1))
+    return lines
+
+
 def _flatten_value(value: Any, indent: int = 0, depth: int = 0) -> List[str]:
     pad = "  " * indent
     if depth > 6:
@@ -71,19 +105,19 @@ def _flatten_value(value: Any, indent: int = 0, depth: int = 0) -> List[str]:
     if isinstance(value, dict):
         lines: List[str] = []
         for key, val in value.items():
-            k = _md_escape(_one_line(key, 200))
-            if isinstance(val, (dict, list)) and val:
-                lines.append(f"{pad}- **{k}**:")
-                lines.extend(_flatten_value(val, indent + 1, depth + 1))
-            else:
-                lines.append(f"{pad}- **{k}**: {_scalar_text(val)}")
+            lines.extend(_flatten_dict_entry(key, val, indent, depth))
         return lines
     if isinstance(value, list):
         lines = []
         for item in value[:100]:
-            if isinstance(item, (dict, list)):
-                lines.append(f"{pad}-")
-                lines.extend(_flatten_value(item, indent + 1, depth + 1))
+            if isinstance(item, dict):
+                lines.extend(_flatten_dict_item(item, indent, depth + 1))
+            elif isinstance(item, list):
+                if not item:
+                    lines.append(f"{pad}- {_scalar_text(item)}")
+                else:
+                    lines.append(f"{pad}-")
+                    lines.extend(_flatten_value(item, indent + 1, depth + 1))
             else:
                 lines.append(f"{pad}- {_scalar_text(item)}")
         return lines

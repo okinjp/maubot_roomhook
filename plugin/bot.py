@@ -691,9 +691,9 @@ def markdown_to_html(md: str) -> str:
         m_ol = re.match(r"^\d+\.\s+(.*)$", stripped_line)
         if m_ol:
             return (indent, "ol", m_ol.group(1))
-        m_ul = re.match(r"^[-*]\s+(.*)$", stripped_line)
+        m_ul = re.match(r"^[-*](?:\s+(.*))?$", stripped_line)
         if m_ul:
-            return (indent, "ul", m_ul.group(1))
+            return (indent, "ul", m_ul.group(1) or "")
         return None
 
     def render_list(entries, pos: int, base_indent: int):

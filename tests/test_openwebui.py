@@ -204,6 +204,43 @@ def test_openwebui_adapter_nested_data_and_url_and_colors():
     assert adapt_openwebui(envelope(event="custom.unknown", operation="unknown")).embeds[0].color == COLOR_BLUE
 
 
+def test_openwebui_lists_render_as_nested_html_lists():
+    data = envelope(
+        event="channel.message_posted",
+        actor={
+            "type": "user",
+            "id": "u-1",
+            "name": "Tim",
+            "roles": ["admin", "user"],
+        },
+        subject={
+            "type": "channel",
+            "id": "c-1",
+            "tags": ["alpha", "beta"],
+        },
+        data={
+            "tags": ["one", "two"],
+            "items": [
+                {"name": "first", "vals": [1, 2]},
+                {"name": "second"},
+            ],
+            "pairs": [[1, 2], [3, 4]],
+        },
+    )
+    p = make_owui_plugin()
+    ok, err, info = deliver(p, data)
+    assert ok and err is None
+    html = p.client.sent[0][1].formatted_body
+    assert "<li>one</li>" in html and "<li>two</li>" in html
+    assert "<li><strong>name</strong>: first" in html
+    assert "<li><strong>name</strong>: second</li>" in html
+    assert "<li>1</li>" in html and "<li>2</li>" in html
+    assert "<li>admin</li>" in html and "<li>user</li>" in html
+    assert "<li>alpha</li>" in html and "<li>beta</li>" in html
+    assert "<p>  -</p>" not in html
+    assert "\n- **" not in html
+
+
 def test_openwebui_adapter_html_escaping_and_fallback():
     data = envelope(
         event="<script>bad</script>",
