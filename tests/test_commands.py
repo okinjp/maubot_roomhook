@@ -440,6 +440,10 @@ async def test_webhook_rotate_updates_token_and_notice(db, monkeypatch):
     assert TOKEN in md
     assert "https://hooks.example/" + TOKEN in md
     assert "https://hooks.example/hook/" not in md
+    assert "Webhook のトークンを再発行しました: `deploy`" in md
+    assert "Webhook を追加しました" not in md
+    assert "!webhook help" in md
+    assert "Web版ガイド" in md
 
 
 async def test_webhook_rotate_errors(db):
@@ -966,48 +970,60 @@ async def test_tombstone_ignores_leave_failure(db):
     assert any(text.startswith("Done.") for _, text in p.client.notices)
 
 
-async def test_webhook_add_with_parser_and_app_endpoint_guide(db, monkeypatch):
+async def test_webhook_add_message_is_japanese_without_app_guides(db, monkeypatch):
     monkeypatch.setattr(botmod.secrets, "token_urlsafe", lambda n: TOKEN)
     p = make_plugin(db)
     await call(p, "webhook_add", evt(), "deploy github")
     row = await get_hook(db, name="deploy")
     assert row["parser"] == "github"
     md = last_markdown(p)
-    assert "GitHub Payload URL" in md
-    assert "https://hooks.example/" + TOKEN in md
-    assert "X-GitHub-Event" in md
+    assert "Webhook を追加しました: `deploy`" in md
+    assert "トークン（一度だけ表示）" in md
+    assert "!webhook save deploy" in md
     assert "Authorization: Bearer " + TOKEN in md
-    assert "Webhook created: `deploy`" in md
+    assert "https://hooks.example/" + TOKEN in md
+    assert "**パーサー:** `github`" in md
+    assert "設定例: `!webhook set deploy parser discord|slack|github|jira|openwebui|generic|auto`" in md
+    assert "!webhook help" in md
+    assert "Web版ガイド" in md
+    assert "https://hooks.example/" in md
+    assert "GitHub Payload URL" not in md
+    assert "X-GitHub-Event" not in md
+    assert "App URLs" not in md
 
     p2 = make_plugin(db)
     await call(p2, "webhook_add", evt(), "slackhook slack")
     md2 = last_markdown(p2)
-    assert "Slack Incoming Webhook URL" in md2
-    assert "200 ok" in md2
+    assert "**パーサー:** `slack`" in md2
+    assert "Slack Incoming Webhook URL" not in md2
+    assert "200 ok" not in md2
 
     p3 = make_plugin(db)
     await call(p3, "webhook_add", evt(), "jirahook jira")
-    assert "Jira Cloud Webhook URL" in last_markdown(p3)
+    md3 = last_markdown(p3)
+    assert "**パーサー:** `jira`" in md3
+    assert "Jira Cloud Webhook URL" not in md3
 
     p4 = make_plugin(db)
     await call(p4, "webhook_add", evt(), "discordhook discord")
     md4 = last_markdown(p4)
-    assert "Discord-compatible URL" in md4
-    assert "?wait=true" in md4
+    assert "**パーサー:** `discord`" in md4
+    assert "Discord-compatible URL" not in md4
+    assert "?wait=true" not in md4
 
     p5 = make_plugin(db)
     await call(p5, "webhook_add", evt(), "autohook")
     md5 = last_markdown(p5)
-    assert "App URLs (path token)" in md5
-    assert "Slack Incoming Webhook URL" in md5
-    assert "GitHub Payload URL" in md5
-    assert "Jira Cloud Webhook URL" in md5
-    assert "Discord-compatible" in md5
+    assert "**パーサー:** `auto`" in md5
+    assert "App URLs (path token)" not in md5
+    assert "Discord-compatible" not in md5
+    assert "Slack Incoming Webhook URL" not in md5
+    assert "GitHub Payload URL" not in md5
+    assert "Jira Cloud Webhook URL" not in md5
 
     p6 = make_plugin(db)
     await call(p6, "webhook_add", evt(), "badhook bogus")
     assert "Invalid parser" in last_reply(p6)
-
 
 async def test_webhook_add_parser_with_target_room_and_existing_row(db, monkeypatch):
     monkeypatch.setattr(botmod.secrets, "token_urlsafe", lambda n: TOKEN)
@@ -1020,14 +1036,16 @@ async def test_webhook_add_parser_with_target_room_and_existing_row(db, monkeypa
     await call(p, "webhook_add", evt(), f"remote github {OTHER}")
     row = await get_hook(db, room=OTHER, name="remote")
     assert row["parser"] == "github"
-    assert "GitHub Payload URL" in last_markdown(p)
+    assert "**パーサー:** `github`" in last_markdown(p)
+    assert "GitHub Payload URL" not in last_markdown(p)
 
     # Recreating a revoked hook without parser keeps the stored parser.
     await call(p, "webhook_revoke", evt(), f"remote {OTHER}")
     await call(p, "webhook_add", evt(), f"remote {OTHER}")
     row = await get_hook(db, room=OTHER, name="remote")
     assert row["parser"] == "github"
-    assert "GitHub Payload URL" in last_markdown(p)
+    assert "**パーサー:** `github`" in last_markdown(p)
+    assert "GitHub Payload URL" not in last_markdown(p)
 
 
 async def test_webhook_help_is_concise_quick_guide():

@@ -1565,20 +1565,33 @@ class RoomWebhooksPlugin(Plugin):
     def _token_message(self, name: str, token: str, parser: str, *, created: bool = True) -> str:
         url_send, url_path = self._endpoint_urls(token)
         parser = (parser or "auto").lower()
-        title = f"🔗 **Webhook created: `{name}`**" if created else f"🔁 **New token for `{name}`**"
+        base = str(self.webapp_url or "").rstrip("/")
+        title = (
+            f"🔗 **Webhook を追加しました: `{name}`**"
+            if created
+            else f"🔁 **Webhook のトークンを再発行しました: `{name}`**"
+        )
         lines = [title, ""]
-        lines.append(f"**Token (shown once):** `{token}`")
-        lines.append(f"_Run `!webhook save {name}` to store and **redact** this message._")
+        lines.append(f"**トークン（一度だけ表示）:** `{token}`")
+        lines.append(
+            f"_このトークン投稿を削除するには `!webhook save {name}` を実行してください。_"
+        )
         lines.append("")
-        lines.append("**Generic (Bearer):**")
-        lines.append(f"`POST {url_send}`")
-        lines.append(f"`Authorization: Bearer {token}`")
-        lines.append("Body: `{ \"message\": \"hi\" }`")
+        lines.append("**エンドポイント**")
+        lines.append(f"- Bearer: `POST {url_send}`")
+        lines.append(f"  - `Authorization: Bearer {token}`")
+        lines.append(f"- Path: `POST {url_path}`")
         lines.append("")
-        lines.extend(self._app_endpoint_lines(url_path, parser))
+        lines.append('**本文例:** `{"message": "hi"}`')
+        lines.append(f"**パーサー:** `{parser}`")
+        lines.append(
+            f"設定例: `!webhook set {name} parser discord|slack|github|jira|openwebui|generic|auto`"
+        )
         lines.append("")
-        lines.append(f"**Parser:** `{parser}`")
-        lines.append(f"Change with `!webhook set {name} parser discord|slack|github|jira|openwebui|generic|auto`")
+        lines.append(
+            "詳しい使い方・設定は `!webhook help` または Web版ガイドを見てください:"
+        )
+        lines.append(f"{base}/")
         return "\n".join(lines)
 
     def _guide_bot_id(self) -> str:
